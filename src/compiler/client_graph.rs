@@ -24,6 +24,8 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+#[path = "client_graph_retry.rs"]
+mod retry;
 const VULKAN: &str = "Vulkan adapter required";
 
 // Preserve the original owner and descriptor for the assembly renderer.
@@ -70,7 +72,7 @@ struct Method {
     bindings: Vec<Binding>,
     diagnostic: Option<String>,
 }
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Pack {
     members: Ids,
@@ -367,6 +369,7 @@ struct Assembled {
     archive: FileDigest,
     object: Vec<u8>,
     reused: bool,
+    self_contained: bool,
 }
 
 // Only a fresh dependency walk in this play invocation can populate this.
@@ -375,6 +378,8 @@ pub(crate) struct RetryPacks {
     dir: PathBuf,
     assembler: String,
     packs: Vec<Pack>,
+    volatile: Ids,
+    proof: Option<retry::Proof>,
 }
 
 // numeric::asm_comment wraps the generated Java signature every 100
@@ -422,6 +427,7 @@ struct Packs<'a> {
     assembler: String,
     previous: Option<RetryPacks>,
     reused: usize,
+    volatile: Ids,
     dir: &'a Path,
     next: usize,
     width: usize,
@@ -438,6 +444,7 @@ impl<'a> Packs<'a> {
             previous: previous.filter(|old| old.assembler == assembler && old.dir != dir),
             assembler,
             reused: 0,
+            volatile: Ids::new(),
             dir,
             next: 0,
             width: jobs.clamp(1, MAX_ASSEMBLERS),
@@ -452,6 +459,8 @@ impl<'a> Packs<'a> {
             dir: self.dir.to_owned(),
             assembler: self.assembler,
             packs: waves.into_iter().flat_map(|wave| wave.objects).collect(),
+            volatile: self.volatile,
+            proof: None,
         }
     }
 
@@ -460,11 +469,12 @@ impl<'a> Packs<'a> {
         let obj = dir.join(format!("deps-{index}.obj"));
         let (module, _, _) = self.symbols.module(&source.body);
         let assembly = files::digest_bytes(module.as_bytes());
+        let self_contained = retry_self_contained(&module);
         if let Some(previous) = &self.previous
             && let Some(pack) = previous.packs.get(index)
             && pack.members == source.members
             && pack.assembly == assembly
-            && retry_self_contained(&module)
+            && self_contained
         {
             let object = previous.restore(&obj, &pack.object)?;
             previous.restore(&obj.with_extension("zip"), &pack.source_archive)?;
@@ -477,6 +487,7 @@ impl<'a> Packs<'a> {
                 archive: pack.source_archive.clone(),
                 object,
                 reused: true,
+                self_contained,
             });
         }
         let mut source = tempfile::Builder::new()
@@ -503,6 +514,7 @@ impl<'a> Packs<'a> {
             archive: source_archive,
             object: fs::read(obj)?,
             reused: false,
+            self_contained,
         })
     }
 
@@ -536,6 +548,9 @@ impl<'a> Packs<'a> {
             // Re-read exports and imports even when ml64 was skipped.
             refs.extend(state.add(&output.object, &source.members)?);
             self.reused += usize::from(output.reused);
+            if !output.self_contained {
+                self.volatile.insert(self.next);
+            }
             wave.objects.push(Pack {
                 members: source.members,
                 source_archive: output.archive,
@@ -706,6 +721,8 @@ pub(super) fn build(
     phases: &[usize],
     lookup: &client_lookup::Roots,
     sites: &mut super::client_metadata::Sites,
+    base_key: &str,
+    forms: &super::client_hidden::Plan,
     retry: &mut Option<RetryPacks>,
 ) -> Result<(FileDigest, LinkInputs)> {
     let catalog = session.catalog();
@@ -738,6 +755,8 @@ pub(super) fn build(
     };
     let archives = ClassArchives::default();
     let mut packs = Packs::new(dir, crate::parallel::recommended_jobs(), retry.take())?;
+    let scope = retry::Scope::read(session, base_key, forms)?;
+    let mut prefix = retry::Prefix::open(packs.previous.as_ref(), &scope, identity)?;
     let mut imports = CallImports::default();
     loop {
         imports.observe(&refs);
@@ -777,6 +796,11 @@ pub(super) fn build(
             break;
         }
         refs.clear();
+        if let Some(wave) = prefix.take(&scope, &packs, session, &archives, &needed)? {
+            packs.restore_wave(&wave, &mut state, &mut refs, sites)?;
+            graph.waves.push(wave);
+            continue;
+        }
         let wanted = needed
             .iter()
             .map(|id| {
@@ -832,7 +856,21 @@ pub(super) fn build(
             packs.reused, packs.next
         );
     }
-    *retry = Some(packs.snapshot(graph.waves));
+    if prefix.count > 0 {
+        eprintln!(
+            "BoomAOT: replayed {} dependency waves ({} method records), rechecked {} classes",
+            prefix.count,
+            prefix.methods,
+            prefix.checked_classes()
+        );
+    }
+    let mut next = packs.snapshot(graph.waves);
+    next.proof = Some(retry::Proof {
+        scope,
+        key: key.to_owned(),
+        graph: digest.clone(),
+    });
+    *retry = Some(next);
     Ok((digest, state))
 }
 
@@ -1073,7 +1111,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn pack_input(id: usize) -> PackSource {
+    pub(super) fn pack_input(id: usize) -> PackSource {
         PackSource {
             body: format!(
                 "boom_m{id} PROC\n jmp boom_m{id}_body\nboom_m{id} ENDP\n\

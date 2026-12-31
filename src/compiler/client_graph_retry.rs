@@ -1,0 +1,398 @@
+//! Same-launch replay of the unmodified prefix of the dependency walk.
+//! The first translation and its graph digest must come from this process.
+//! We still recompute the frontier, dispatch, metadata and link for this pass.
+use super::*;
+use crate::compiler::client_hidden::Plan;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Scope {
+    inputs: String,
+    layout: String,
+    first_hidden: usize,
+    forms: Vec<FileDigest>,
+}
+
+impl Scope {
+    pub(super) fn read(session: &ReplaySession<'_>, inputs: &str, plan: &Plan) -> Result<Self> {
+        let catalog = session.catalog();
+        let universe = session.universe();
+        let slots = plan.forms.len();
+        ensure!(
+            catalog.nodes.len() == plan.base + slots
+                && catalog.methods == plan.first + slots * 2
+                && universe.arrays.len() >= slots,
+            "Invalid retry type range"
+        );
+        // Only hidden definitions and their reserved arrays can grow. Include
+        // every ordinary array, nominal method number and field layout. This
+        // also pins generated lambdas and their defining loaders.
+        let ordinary = catalog.nodes[..plan.base]
+            .iter()
+            .map(|node| (&node.origin, &node.method_ids))
+            .collect::<Vec<_>>();
+        let mut hash = std::io::BufWriter::with_capacity(256 * 1024, Sha256::new());
+        serde_json::to_writer(
+            &mut hash,
+            &(
+                plan.base,
+                plan.first,
+                ordinary,
+                &session.layouts()[..plan.base],
+                &universe.field_ids[..plan.base],
+                &universe.arrays[slots..],
+                universe.primitive_start(),
+            ),
+        )?;
+        hash.flush()?;
+        let layout = format!(
+            "{:x}",
+            hash.into_inner().map_err(|e| e.into_error())?.finalize()
+        );
+        Ok(Self {
+            inputs: inputs.to_owned(),
+            layout,
+            first_hidden: plan.base,
+            forms: plan.forms.clone(),
+        })
+    }
+
+    fn extends(&self, prior: &Self) -> bool {
+        self.inputs == prior.inputs
+            && self.layout == prior.layout
+            && self.first_hidden == prior.first_hidden
+            && self.forms.len() > prior.forms.len()
+            && self.forms.starts_with(&prior.forms)
+    }
+}
+
+pub(super) struct Proof {
+    pub scope: Scope,
+    pub key: String,
+    pub graph: FileDigest,
+}
+
+#[derive(Default)]
+pub(super) struct Prefix {
+    waves: std::vec::IntoIter<Wave>,
+    checked: Ids,
+    pub methods: usize,
+    pub count: usize,
+}
+
+impl Prefix {
+    pub(super) fn checked_classes(&self) -> usize {
+        self.checked.len()
+    }
+
+    pub(super) fn open(
+        previous: Option<&RetryPacks>,
+        scope: &Scope,
+        identity: &str,
+    ) -> Result<Self> {
+        if let Some(prior) = previous
+            && let Some(proof) = &prior.proof
+            && scope.extends(&proof.scope)
+        {
+            let graph = read_graph(&prior.dir, &proof.graph)?;
+            ensure!(
+                graph.key == proof.key
+                    && graph.ir_identity == identity
+                    && !graph.linked
+                    && !graph.game_executed,
+                "Wrong retry dependency graph"
+            );
+            return Ok(Self {
+                waves: graph.waves.into_iter(),
+                ..Self::default()
+            });
+        }
+        Ok(Self::default())
+    }
+
+    // Never make a previously unresolved symbolic name resolve to one of
+    // our private hidden aliases by skipping operand verification.
+    fn mentions_hidden(data: &[u8]) -> bool {
+        const MARKER: &[u8] = b"$$BoomHidden";
+        data.windows(MARKER.len()).any(|s| s == MARKER)
+    }
+
+    fn matches(wave: &Wave, needed: &Ids, base: usize, first: usize, prior: &RetryPacks) -> bool {
+        let end = first + wave.objects.len();
+        !needed.is_empty()
+            && wave.methods.iter().map(|m| m.id).eq(needed.iter().copied())
+            && wave.methods.iter().all(|m| m.class_id < base)
+            && prior.packs.get(first..end) == Some(wave.objects.as_slice())
+            && prior.volatile.range(first..end).next().is_none()
+    }
+
+    pub(super) fn take(
+        &mut self,
+        scope: &Scope,
+        packs: &Packs<'_>,
+        session: &ReplaySession<'_>,
+        archives: &ClassArchives,
+        needed: &Ids,
+    ) -> Result<Option<Wave>> {
+        let Some(wave) = self.waves.next() else {
+            return Ok(None);
+        };
+        let prior = packs
+            .previous
+            .as_ref()
+            .context("Missing translation retry")?;
+        if !Self::matches(&wave, needed, scope.first_hidden, packs.next, prior) {
+            self.waves = Default::default();
+            return Ok(None);
+        }
+        let catalog = session.catalog();
+        for item in &wave.methods {
+            let node = &catalog.nodes[item.class_id];
+            ensure!(
+                node.origin.sha256 == item.class_sha256
+                    && node.origin.source_id == item.source_id
+                    && node.key.name == item.owner
+                    && node.method_ids.binary_search(&item.id).is_ok(),
+                "Different dependency source on retry"
+            );
+            if self.checked.insert(item.class_id) {
+                let mentioned = if let Some(g) = session.lambdas.generated(item.class_id) {
+                    ensure!(g.ir.origin == node.origin, "Different retry lambda origin");
+                    Self::mentions_hidden(&g.raw.pool_bytes)
+                } else {
+                    ensure!(
+                        node.origin.generated.is_none(),
+                        "Unexpected generated retry source"
+                    );
+                    Self::mentions_hidden(&session.original_bytes(&node.origin, archives)?)
+                };
+                if mentioned {
+                    self.waves = Default::default();
+                    return Ok(None);
+                }
+            }
+        }
+        self.count += 1;
+        self.methods += wave.methods.len();
+        Ok(Some(wave))
+    }
+}
+
+impl Packs<'_> {
+    pub(super) fn restore_wave(
+        &mut self,
+        wave: &Wave,
+        state: &mut LinkInputs,
+        refs: &mut Names,
+        sites: &mut crate::compiler::client_metadata::Sites,
+    ) -> Result<()> {
+        ensure!(
+            self.pending.is_empty(),
+            "Unfinished pack on translation retry"
+        );
+        let previous = self.previous.as_ref().context("No verified client wave")?;
+        for pack in &wave.objects {
+            let obj = self.dir.join(format!("deps-{}.obj", self.next));
+            let bytes = previous.restore(&obj, &pack.object)?;
+            previous.restore(&obj.with_extension("zip"), &pack.source_archive)?;
+            refs.extend(state.add(&bytes, &pack.members)?);
+            fs::write(
+                obj.with_extension("log"),
+                "Verified client translation retry hit.\n",
+            )?;
+            self.next += 1;
+            self.reused += 1;
+        }
+        for item in &wave.methods {
+            if item.diagnostic.is_none() {
+                sites.add(item.id, &item.class_sha256, &item.bindings)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope() -> Scope {
+        Scope {
+            inputs: "pinned-inputs".into(),
+            layout: "ordinary layout".into(),
+            first_hidden: 20,
+            forms: vec![files::digest_bytes(b"form1")],
+        }
+    }
+
+    fn extension() -> Scope {
+        let mut next = scope();
+        next.forms.push(files::digest_bytes(b"form2"));
+        next
+    }
+
+    fn method(id: usize) -> Method {
+        Method {
+            id,
+            class_id: 4,
+            owner: "p/Original".into(),
+            source_id: "game".into(),
+            class_sha256: "b".repeat(64),
+            name: format!("m{id}"),
+            descriptor: "()V".into(),
+            code_sha256: Some("a".repeat(64)),
+            bindings: vec![],
+            diagnostic: None,
+        }
+    }
+
+    fn wave() -> Wave {
+        Wave {
+            methods: vec![method(7), method(8)],
+            objects: vec![Pack {
+                members: Ids::from([7, 8]),
+                source_archive: files::digest_bytes(b"archive"),
+                assembly: files::digest_bytes(b"assembly"),
+                object: files::digest_bytes(b"object"),
+            }],
+        }
+    }
+
+    fn prior(dir: &Path) -> RetryPacks {
+        RetryPacks {
+            dir: dir.into(),
+            assembler: "ml".into(),
+            packs: wave().objects,
+            volatile: Ids::new(),
+            proof: None,
+        }
+    }
+
+    #[test]
+    fn only_appended_hidden_definitions_in_the_same_layout_can_replay() {
+        let old = scope();
+        let mut next = extension();
+        assert!(next.extends(&old));
+        assert!(!old.extends(&next));
+        assert!(!old.extends(&old));
+        next.forms.swap(0, 1);
+        assert!(!next.extends(&old));
+        next = extension();
+        next.layout = "renumbered".into();
+        assert!(!next.extends(&old));
+        next = extension();
+        next.inputs.push('a');
+        assert!(!next.extends(&old));
+        next = extension();
+        next.first_hidden -= 1;
+        assert!(!next.extends(&old));
+    }
+
+    #[test]
+    fn alias_lookups_must_be_retranslated() {
+        use crate::compiler::{client_hidden, client_injected};
+        for alias in [client_hidden::alias(2), client_injected::alias("p/Host", 7)] {
+            assert!(Prefix::mentions_hidden(format!("([L{alias};)V").as_bytes()));
+        }
+        assert!(!Prefix::mentions_hidden(b"java/lang/invoke/LambdaForm$MH"));
+    }
+
+    #[test]
+    fn retry_requires_the_exact_frontier_and_ordinary_self_contained_packs() {
+        let mut prior = prior(Path::new("."));
+        let mut row = wave();
+        let needed = Ids::from([7, 8]);
+        assert!(Prefix::matches(&row, &needed, 5, 0, &prior));
+        assert!(!Prefix::matches(&row, &needed, 4, 0, &prior));
+        assert!(!Prefix::matches(&row, &needed, 5, 1, &prior));
+        assert!(!Prefix::matches(&row, &Ids::from([7, 9]), 5, 0, &prior));
+        prior.volatile.insert(0);
+        assert!(!Prefix::matches(&row, &needed, 5, 0, &prior));
+        prior.volatile.clear();
+        row.methods.reverse();
+        assert!(!Prefix::matches(&row, &needed, 5, 0, &prior));
+        row.methods.reverse();
+        row.objects[0].members.remove(&7);
+        assert!(!Prefix::matches(&row, &needed, 5, 0, &prior));
+    }
+
+    #[test]
+    fn prior_graph_requires_an_in_process_digest_and_matching_identity() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut prior = prior(temp.path());
+        let next = extension();
+        let graph = Graph {
+            key: "first".into(),
+            ir_identity: "ir".into(),
+            roots: Ids::new(),
+            entry_dispatch: Default::default(),
+            expansions: vec![],
+            initializers: Default::default(),
+            lookup: Default::default(),
+            waves: vec![wave()],
+            unresolved: Names::new(),
+            linked: false,
+            game_executed: false,
+        };
+        let digest = write_graph(temp.path(), &graph)?;
+        assert_eq!(Prefix::open(Some(&prior), &next, "ir")?.waves.len(), 0);
+        prior.proof = Some(Proof {
+            scope: scope(),
+            key: "first".into(),
+            graph: digest,
+        });
+        assert_eq!(Prefix::open(Some(&prior), &next, "ir")?.waves.len(), 1);
+        assert!(Prefix::open(Some(&prior), &next, "another").is_err());
+        let path = temp.path().join("dependencies.zip");
+        let mut bytes = fs::read(&path)?;
+        bytes[0] ^= 1;
+        fs::write(path, bytes)?;
+        assert!(Prefix::open(Some(&prior), &next, "ir").is_err());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn restored_coff_rebuilds_the_frontier_and_rejects_changed_files() -> Result<()> {
+        use crate::compiler::client_metadata::Sites;
+        for corrupt in [None, Some("obj"), Some("zip")] {
+            let origin = tempfile::tempdir()?;
+            let dest = tempfile::tempdir()?;
+            let mut first = Packs::new(origin.path(), 1, None)?;
+            let mut row = Wave {
+                methods: vec![method(7)],
+                ..Wave::default()
+            };
+            let mut refs = Names::new();
+            first.submit(
+                super::super::tests::pack_input(7),
+                &mut row,
+                &mut LinkInputs::default(),
+                &mut refs,
+            )?;
+            let old = first.snapshot(vec![serde_json::from_slice(&serde_json::to_vec(&row)?)?]);
+            if let Some(ext) = corrupt {
+                let file = origin.path().join(format!("deps-0.{ext}"));
+                let mut bytes = fs::read(&file)?;
+                bytes[0] ^= 1;
+                fs::write(file, bytes)?;
+            }
+            let mut retry = Packs::new(dest.path(), 1, Some(old))?;
+            let mut state = LinkInputs::default();
+            let mut next = Names::new();
+            let result = retry.restore_wave(&row, &mut state, &mut next, &mut Sites::default());
+            if corrupt.is_some() {
+                assert!(result.is_err() && next.is_empty() && state.defined.is_empty());
+                assert_eq!(retry.next, 0);
+            } else {
+                result?;
+                assert_eq!(refs, next);
+                assert_eq!(next, Names::from(["boom_m107".into()]));
+                assert!(state.defines("boom_m7_body"));
+                assert_eq!((retry.next, retry.reused), (1, 1));
+                verify_source(dest.path(), 0, &row.objects[0])?;
+            }
+        }
+        Ok(())
+    }
+}

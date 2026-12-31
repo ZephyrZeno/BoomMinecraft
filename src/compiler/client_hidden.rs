@@ -55,11 +55,17 @@ const CHAIN: [(&str, &str, &str, u16); 4] = [
         8,
     ),
 ];
-// One bit per definition in the startup report. Even byte-identical definitions
-// require separate Class mirrors, storage, initialization and method identities.
-pub(super) const LIMIT: usize = 32;
+// Each group of 32 definitions owns a matched/initialized DWORD pair.
+// Even byte-identical definitions need separate mirrors and static storage.
+pub(super) const LIMIT: usize = 256;
 pub(super) const MAX_CLASS: usize = 65535;
-pub(super) const TRAILER: usize = 16;
+pub(super) const MAGIC: [u8; 4] = *b"HFM2";
+const WORDS: usize = LIMIT.div_ceil(32);
+pub(super) const TRAILER: usize = 8 + 8 * WORDS;
+
+fn slot_bit(i: usize) -> u32 {
+    1u32 << (i % 32)
+}
 const KERNEL: &str = include_str!("../../native/kernels/client_hidden.asm.inc");
 
 pub(super) fn alias(site: u16) -> String {
@@ -86,10 +92,20 @@ pub(super) fn data_map(c: &Catalog) -> Result<usize> {
         + slot)
 }
 
+#[path = "client_collector.rs"]
+mod collector;
+
+// Short, indexed and wide encodings must address the same locals.
+fn local(op: &super::symbolic::Instruction, base: u8, short: u8, index: usize) -> bool {
+    let opcode = op.effective_opcode();
+    (opcode == base || (short..short + 4).contains(&opcode))
+        && op.operand == super::symbolic::Operand::Local(index as u16)
+}
+
 // Prove the Java forwarding sequence without replacing it. Static init
 // needs its JDK barrier, while a delegate must dispatch getTarget virtually.
 fn forwarding_form(class: &ClassFile) -> Result<()> {
-    use super::symbolic::{Instruction, MethodType, Operand, decode_stream};
+    use super::symbolic::{MethodType, decode_stream};
     const MEMBER: &str = "java/lang/invoke/MemberName";
     const DELEGATING: &str = "java/lang/invoke/DelegatingMethodHandle";
     const HANDLE: &str = "java/lang/invoke/MethodHandle";
@@ -146,12 +162,6 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
     };
     let invocation = if delegate { 0xb6 } else { 0xb8 };
     let target_type = if delegate { HANDLE } else { MEMBER };
-    // Short, indexed and wide encodings must all address the same locals.
-    let local = |op: &Instruction, base: u8, short: u8, index: usize| {
-        let opcode = op.effective_opcode();
-        (opcode == base || (short..short + 4).contains(&opcode))
-            && op.operand == Operand::Local(index as u16)
-    };
     ensure!(
         local(handle, 0x19, 0x2a, 0)
             && get.opcode == invocation
@@ -264,8 +274,10 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
             && init.access == 8,
         "Unsupported LambdaForm members"
     );
-    if class.name != "java/lang/invoke/LambdaForm$MH" || m.name != "invoke" {
-        forwarding_form(&class)?;
+    match (class.name.as_str(), m.name.as_str()) {
+        ("java/lang/invoke/LambdaForm$MH", "invoke") => {}
+        ("java/lang/invoke/LambdaForm$MH", "collector") => collector::verify(&class)?,
+        _ => forwarding_form(&class)?,
     }
     let init_code = init.code.as_ref().context("No LambdaForm initializer")?;
     ensure!(
@@ -338,7 +350,14 @@ impl Sources {
                 paths.push(path);
             }
         }
-        paths.sort();
+        // Keep the original two-digit filenames. Lexicographic order puts
+        // slot 100 before slot 11. The exact slot and digest are checked below.
+        paths.sort_by_key(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.split_once('-'))
+                .and_then(|(prefix, _)| prefix.parse::<usize>().ok())
+        });
         for (i, path) in paths.iter().enumerate() {
             jdk::plain_chain(path)?;
             let stat = path.metadata()?;
@@ -650,11 +669,12 @@ impl Plan {
             };
             writeln!(
                 table,
-                " QWORD OFFSET hf_bytes{i},OFFSET hf_name{i},OFFSET boom_class{id},{storage}\n DWORD {},{},{id},{},{},0",
+                " QWORD OFFSET hf_bytes{i},OFFSET hf_name{i},OFFSET boom_class{id},{storage}\n DWORD {},{},{id},{},{},{}",
                 raw.len(),
                 name.len(),
-                1u32 << i,
-                host.unwrap_or(self.host)
+                slot_bit(i),
+                host.unwrap_or(self.host),
+                (i / 32) * 8
             )?;
             for (kind, raw) in [("name", name.as_bytes()), ("bytes", raw)] {
                 writeln!(data, "hf_{kind}{i} LABEL BYTE")?;
@@ -710,17 +730,50 @@ impl Plan {
     }
 }
 
+#[derive(Debug, Default, Serialize)]
+struct Word {
+    matched: u32,
+    initialized: u32,
+}
+
 /// Only slot masks, classfile bytes and an optional numeric host ID can
 /// cross this boundary. No Java String, object pointer or class data.
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Observation {
-    pub matched: u32,
-    pub initialized: u32,
+    // Preserve the original low masks in JSON. Additional pairs are ordered
+    // by slot, starting with slots 32..64, without gaps.
+    #[serde(flatten)]
+    low: Word,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    additional_words: Vec<Word>,
     pub requested: Option<FileDigest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lookup_class: Option<usize>,
     pub queued: bool,
 }
+impl Observation {
+    fn was_matched(&self, slot: usize) -> bool {
+        let word = if slot < 32 {
+            &self.low
+        } else {
+            &self.additional_words[slot / 32 - 1]
+        };
+        word.matched & slot_bit(slot) != 0
+    }
+
+    pub(super) fn masks(&self) -> (String, String) {
+        let text = |select: fn(&Word) -> u32| {
+            let mut hex = String::new();
+            for word in self.additional_words.iter().rev().chain([&self.low]) {
+                write!(hex, "{:08x}", select(word)).unwrap();
+            }
+            let digits = hex.trim_start_matches('0');
+            format!("0x{}", if digits.is_empty() { "0" } else { digits })
+        };
+        (text(|w| w.matched), text(|w| w.initialized))
+    }
+}
+
 // All child processes share the *same* linked image. A new definition
 // observed in one child must not change a sibling's slot numbering.
 #[derive(Default)]
@@ -778,22 +831,32 @@ impl Pending {
             "Changed hidden source snapshot"
         );
         ensure!(
-            data.len() >= TRAILER && &data[..4] == b"FORM",
+            data.len() >= TRAILER && data[..4] == MAGIC,
             "Invalid class definition trailer"
         );
         let word = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
         let bytes = &data[TRAILER..];
-        result.matched = word(8);
-        result.initialized = word(12);
         let slots = plan.forms.len();
         ensure!(
-            slots <= LIMIT
-                && (u64::from(result.matched) >> slots) == 0
-                && result.initialized & !result.matched == 0
-                && bytes.len() == word(4) as usize
-                && bytes.len() <= MAX_CLASS,
-            "Invalid hidden slot usage"
+            slots <= LIMIT && bytes.len() == word(4) as usize && bytes.len() <= MAX_CLASS,
+            "Invalid hidden report length"
         );
+        for i in 0..WORDS {
+            let n = slots.saturating_sub(i * 32).min(32);
+            let usage = Word {
+                matched: word(8 + i * 8),
+                initialized: word(12 + i * 8),
+            };
+            ensure!(
+                (u64::from(usage.matched) >> n) == 0 && usage.initialized & !usage.matched == 0,
+                "Invalid hidden slot usage"
+            );
+            if i == 0 {
+                result.low = usage;
+            } else if n != 0 {
+                result.additional_words.push(usage);
+            }
+        }
         if !bytes.is_empty() {
             ensure!(eligible, "Unexpected hidden source outside the generator");
             result.requested = Some(files::digest_bytes(bytes));
@@ -809,7 +872,7 @@ impl Pending {
                     .bytes
                     .iter()
                     .enumerate()
-                    .all(|(i, b)| b != bytes || result.matched & (1 << i) != 0)
+                    .all(|(i, b)| b != bytes || result.was_matched(i))
             {
                 self.classes.push(bytes.to_vec());
                 result.queued = true;
@@ -890,25 +953,23 @@ pub(super) mod tests {
         v
     }
 
-    // The synthetic form forwards (long, double, Object) and returns int.
-    // The temporary target must follow both category-two local variables.
-    fn forwarding_fixture(
+    fn method_fixture(
         name: &str,
-        getter: &str,
-        linker: &str,
-        sig: &str,
+        descriptor: &str,
+        constants: [&str; 7],
+        locals: u16,
         body: &[u8],
     ) -> Vec<u8> {
         let mut bytes = fixture();
-        let delegate = name == "delegate";
+        let collector = name == "collector";
         let mut pos = 10;
         for id in 1..=13 {
             let n = u16::from_be_bytes([bytes[pos + 1], bytes[pos + 2]]) as usize;
             let text = match id {
-                1 if delegate => "java/lang/invoke/LambdaForm$MH",
+                1 if collector || name == "delegate" => "java/lang/invoke/LambdaForm$MH",
                 1 => "java/lang/invoke/LambdaForm$DMH",
                 9 => name,
-                10 => "(Ljava/lang/Object;JDLjava/lang/Object;)I",
+                10 => descriptor,
                 _ => {
                     pos += 3 + n;
                     continue;
@@ -926,46 +987,249 @@ pub(super) mod tests {
         // Skip the Class, NameAndType, method, field and String records.
         pos += 4 * 3 + 4 * 5 + 3;
         let mut extra = Vec::new();
-        for text in [
-            if delegate {
-                "java/lang/invoke/DelegatingMethodHandle"
-            } else {
-                "java/lang/invoke/DirectMethodHandle"
-            },
-            getter,
-            if delegate {
-                "()Ljava/lang/invoke/MethodHandle;"
-            } else {
-                "(Ljava/lang/Object;)Ljava/lang/Object;"
-            },
-            if delegate {
-                "java/lang/invoke/MethodHandle"
-            } else {
-                "java/lang/invoke/MemberName"
-            },
-            "java/lang/invoke/MethodHandle",
-            linker,
-            sig,
-        ] {
+        for text in constants {
             extra.push(1);
             extra.extend((text.len() as u16).to_be_bytes());
             extra.extend(text.bytes());
         }
         extra.extend([
-            7, 0, 23, 7, 0, 26, 7, 0, 27, 12, 0, 24, 0, 25, 10, 0, 30, 0, 33, 12, 0, 28, 0, 29, 10,
-            0, 32, 0, 35,
+            7,
+            0,
+            23,
+            7,
+            0,
+            26,
+            7,
+            0,
+            27,
+            12,
+            0,
+            24,
+            0,
+            25,
+            if collector { 9 } else { 10 },
+            0,
+            30,
+            0,
+            33,
+            12,
+            0,
+            28,
+            0,
+            29,
+            10,
+            0,
+            32,
+            0,
+            35,
         ]);
         bytes[9] = 37;
         let i = pos + extra.len() + 20 + 10;
         bytes.splice(pos..pos, extra);
         let len = body.len() as u16;
         let mut code = Vec::new();
-        for word in [0, 12 + len, 6, 7, 0, len] {
+        for word in [0, 12 + len, 6, locals, 0, len] {
             code.extend(word.to_be_bytes());
         }
         code.extend(body);
         bytes.splice(i..i + 14, code);
         bytes
+    }
+
+    // The synthetic form forwards (long, double, Object) and returns int.
+    // The temporary target must follow both category-two local variables.
+    fn forwarding_fixture(
+        name: &str,
+        getter: &str,
+        linker: &str,
+        sig: &str,
+        body: &[u8],
+    ) -> Vec<u8> {
+        let delegate = name == "delegate";
+        method_fixture(
+            name,
+            "(Ljava/lang/Object;JDLjava/lang/Object;)I",
+            [
+                if delegate {
+                    "java/lang/invoke/DelegatingMethodHandle"
+                } else {
+                    "java/lang/invoke/DirectMethodHandle"
+                },
+                getter,
+                if delegate {
+                    "()Ljava/lang/invoke/MethodHandle;"
+                } else {
+                    "(Ljava/lang/Object;)Ljava/lang/Object;"
+                },
+                if delegate {
+                    "java/lang/invoke/MethodHandle"
+                } else {
+                    "java/lang/invoke/MemberName"
+                },
+                "java/lang/invoke/MethodHandle",
+                linker,
+                sig,
+            ],
+            7,
+            body,
+        )
+    }
+
+    fn collector_fixture(args: &str, array: &str, locals: u16, body: &[u8]) -> Vec<u8> {
+        method_fixture(
+            "collector",
+            &format!("(Ljava/lang/Object;{args})Ljava/lang/Object;"),
+            [
+                "java/lang/invoke/BoundMethodHandle$Species_L",
+                "argL0",
+                "Ljava/lang/Object;",
+                array,
+                "java/lang/invoke/MethodHandle",
+                "invokeBasic",
+                "(I)Ljava/lang/Object;",
+            ],
+            locals,
+            body,
+        )
+    }
+
+    #[test]
+    fn collectors_keep_the_real_allocator_and_ordered_array_stores() -> Result<()> {
+        for (arg, array, width, load, store) in [
+            ("Ljava/lang/Object;", "[Ljava/lang/Object;", 1, 0x19, 0x53),
+            ("Ljava/lang/Object;", "[[I", 1, 0x19, 0x53),
+            ("I", "[Z", 1, 0x15, 0x54),
+            ("I", "[B", 1, 0x15, 0x54),
+            ("I", "[C", 1, 0x15, 0x55),
+            ("I", "[S", 1, 0x15, 0x56),
+            ("I", "[I", 1, 0x15, 0x4f),
+            ("J", "[J", 2, 0x16, 0x50),
+            ("F", "[F", 1, 0x17, 0x51),
+            ("D", "[D", 2, 0x18, 0x52),
+        ] {
+            let handle = 1 + 2 * width;
+            let temp = handle + 1;
+            let body = [
+                0x2a,
+                0xc0,
+                0,
+                30,
+                0xb4,
+                0,
+                34,
+                0x3a,
+                handle,
+                0x19,
+                handle,
+                0xc0,
+                0,
+                32,
+                0x05,
+                0xb6,
+                0,
+                36,
+                0x3a,
+                temp,
+                0x19,
+                temp,
+                0xc0,
+                0,
+                31,
+                0x59,
+                0x3a,
+                temp,
+                0x03,
+                load,
+                1,
+                store,
+                0x19,
+                temp,
+                0x04,
+                load,
+                1 + width,
+                store,
+                0x19,
+                temp,
+                0xb0,
+            ];
+            let bytes = collector_fixture(&arg.repeat(2), array, u16::from(temp) + 1, &body);
+            let mut class = parse(&bytes)?;
+            class.rebind_hidden_self(&alias(27))?;
+            assert_eq!(class.methods[0].code.as_ref().unwrap().bytes, body);
+            assert!(
+                Pending::default()
+                    .observe(
+                        &trailer(0, 0, &bytes),
+                        &Plan::default(),
+                        &Sources::default(),
+                        true
+                    )?
+                    .queued
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wrong_collector_length_temporaries_indices_and_types_are_rejected() -> Result<()> {
+        let body = [
+            0x2a, 0xc0, 0, 30, 0xb4, 0, 34, 0x4e, 0x2d, 0xc0, 0, 32, 0x05, 0xb6, 0, 36, 0x3a, 4,
+            0x19, 4, 0xc0, 0, 31, 0x59, 0x3a, 4, 0x03, 0x2b, 0x53, 0x19, 4, 0x04, 0x2c, 0x53, 0x19,
+            4, 0xb0,
+        ];
+        let form = |ops: &[u8]| {
+            collector_fixture(
+                "Ljava/lang/Object;Ljava/lang/Object;",
+                "[Ljava/lang/Object;",
+                5,
+                ops,
+            )
+        };
+        parse(&form(&body))?;
+        let mut bad = vec![
+            collector_fixture("II", "[I", 5, &body),
+            collector_fixture("Ljava/lang/Object;Ljava/lang/Object;", "[J", 5, &body),
+        ];
+        for (at, byte) in [
+            (3, 32),
+            (4, 0xb2),
+            (6, 36),
+            (8, 0x2c),
+            (11, 31),
+            (12, 0x04),
+            (13, 0xb8),
+            (17, 3),
+            (22, 32),
+            (23, 0x57),
+            (25, 3),
+            (26, 0x04),
+            (27, 0x2c),
+            (28, 0x4f),
+            (30, 3),
+            (31, 0x03),
+            (32, 0x2b),
+            (35, 3),
+            (36, 0xb1),
+        ] {
+            let mut mutated = body;
+            mutated[at] = byte;
+            bad.push(form(&mutated));
+        }
+        for bytes in bad {
+            ClassFile::parse(&bytes)?;
+            assert!(parse(&bytes).is_err());
+            assert!(
+                !Pending::default()
+                    .observe(
+                        &trailer(0, 0, &bytes),
+                        &Plan::default(),
+                        &Sources::default(),
+                        true
+                    )?
+                    .queued
+            );
+        }
+        Ok(())
     }
 
     const FORWARD: &[u8] = &[
@@ -1122,10 +1386,11 @@ pub(super) mod tests {
     }
 
     fn trailer(matched: u32, initialized: u32, body: &[u8]) -> Vec<u8> {
-        let mut out = b"FORM".to_vec();
+        let mut out = MAGIC.to_vec();
         for n in [body.len() as u32, matched, initialized] {
             out.extend(n.to_le_bytes())
         }
+        out.resize(TRAILER, 0);
         out.extend(body);
         out
     }
@@ -1276,6 +1541,114 @@ pub(super) mod tests {
         let path = sources.path(0, &sources.bytes[0]);
         assert_eq!(path.extension().unwrap(), "bind");
         fs::write(path, &sources.bytes[1])?;
+        assert!(Sources::read(dir.path(), &identity).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_definitions_require_their_own_bit_across_word_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut sources = Sources::read(dir.path(), &"a".repeat(64))?;
+        let bytes = fixture();
+        for n in [
+            31,
+            32,
+            33,
+            63,
+            64,
+            65,
+            99,
+            100,
+            127,
+            128,
+            191,
+            224,
+            LIMIT - 1,
+            LIMIT,
+        ] {
+            sources.bytes = vec![bytes.clone(); n];
+            let plan = Plan {
+                forms: sources.fingerprints(),
+                ..Default::default()
+            };
+            let mut data = trailer(0, 0, &bytes);
+            for i in 0..n {
+                let offset = 8 + (i / 32) * 8 + (i % 32) / 8;
+                data[offset] |= 1 << (i % 8);
+                data[offset + 4] |= 1 << (i % 8);
+            }
+            let obs = Pending::default().observe(&data, &plan, &sources, true)?;
+            assert_eq!(obs.queued, n < LIMIT);
+            assert_eq!(obs.additional_words.len(), n.div_ceil(32) - 1);
+            assert!(obs.was_matched(n - 1));
+            if n == 33 {
+                assert_eq!(obs.masks(), ("0x1ffffffff".into(), "0x1ffffffff".into()));
+                let json = serde_json::to_value(&obs)?;
+                assert_eq!(json["matched"], u32::MAX);
+                assert_eq!(json["additional_words"][0]["initialized"], 1);
+            }
+            if n < LIMIT {
+                let mut outside = data.clone();
+                outside[8 + (n / 32) * 8 + (n % 32) / 8] |= 1 << (n % 8);
+                assert!(
+                    Pending::default()
+                        .observe(&outside, &plan, &sources, true)
+                        .is_err()
+                );
+            }
+            let last = n - 1;
+            let offset = 8 + last / 32 * 8 + (last % 32) / 8;
+            data[offset] &= !(1 << (last % 8));
+            assert!(
+                Pending::default()
+                    .observe(&data, &plan, &sources, true)
+                    .is_err()
+            );
+            data[offset + 4] &= !(1 << (last % 8));
+            assert!(
+                !Pending::default()
+                    .observe(&data, &plan, &sources, true)?
+                    .queued
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn old_wire_and_unclaimed_high_words_are_rejected() -> Result<()> {
+        let mut old = trailer(0, 0, &fixture());
+        old[..4].copy_from_slice(b"FORM");
+        assert!(
+            Pending::default()
+                .observe(&old, &Plan::default(), &Sources::default(), true)
+                .is_err()
+        );
+        let mut tail = trailer(0, 0, &[]);
+        tail[TRAILER - 1] = 1;
+        assert!(
+            Pending::default()
+                .observe(&tail, &Plan::default(), &Sources::default(), false)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cache_orders_numeric_slots_across_three_digits_and_checks_the_digest() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let identity = "c".repeat(64);
+        let mut sources = Sources::read(dir.path(), &identity)?;
+        let bytes = fixture();
+        for _ in 0..=101 {
+            sources.append(&bytes)?;
+            sources.bytes.push(bytes.clone());
+        }
+        let reloaded = Sources::read(dir.path(), &identity)?;
+        assert_eq!(reloaded.bytes, sources.bytes);
+        fs::rename(
+            sources.path(100, &bytes),
+            sources.directory.join("0100-fake.class"),
+        )?;
         assert!(Sources::read(dir.path(), &identity).is_err());
         Ok(())
     }

@@ -375,19 +375,23 @@ impl<'a> ReplaySession<'a> {
                     .eq(class.methods.iter().map(|m| m.id)),
             "Original class or method identities changed"
         );
-        let bytes = if jdk_classes::is_system(&class.origin) {
-            let (bytes, origin) = self
-                .base
-                .read_class(self.jdk_path, &class.origin.binary_name)?;
-            ensure!(origin == class.origin, "Original JDK source changed");
-            bytes
+        check_original(class, &self.original_bytes(&class.origin, archives)?)
+    }
+
+    // A same-launch translation hit must recheck the current class bytes too.
+    // Both providers check the class digest against the locked origin.
+    pub(super) fn original_bytes(
+        &self,
+        origin: &crate::bytecode::ClassOrigin,
+        archives: &ClassArchives,
+    ) -> Result<Vec<u8>> {
+        if jdk_classes::is_system(origin) {
+            let (bytes, actual) = self.base.read_class(self.jdk_path, &origin.binary_name)?;
+            ensure!(&actual == origin, "Original JDK source changed");
+            Ok(bytes)
         } else {
-            archives.read(
-                &self.inputs.file(&class.origin.source_id)?.path,
-                &class.origin,
-            )?
-        };
-        check_original(class, &bytes)
+            archives.read(&self.inputs.file(&origin.source_id)?.path, origin)
+        }
     }
 
     /// Read only the classes reached by this wave, retaining the original nominal IDs.

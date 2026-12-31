@@ -392,11 +392,12 @@ pub(crate) fn prepare(
     );
     let requested = requests(&store, entry)?;
     let assembler = tools::msvc_command("ml64.exe")?;
-    let identity = |sources: &super::client_hidden::Sources| -> Result<String> {
-        Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v42",
+    let identity = |sources: &super::client_hidden::Sources| -> Result<(String, String)> {
+        // The retry may extend only the hidden-class suffix. Pin everything
+        // else separately, including the compiler, assembler and IR index.
+        let base = files::digest_bytes(&serde_json::to_vec(&(
+            "client-entry-graph-v43",
             super::client_jimage::modules(&input.java)?,
-            sources.fingerprints(),
             &root,
             entry,
             &store.identity,
@@ -406,10 +407,13 @@ pub(crate) fn prepare(
             files::digest(&ir.join("summary.json"))?,
             files::digest(&ir.join("shards.jsonl"))?,
         ))?)
-        .sha256)
+        .sha256;
+        let key =
+            files::digest_bytes(&serde_json::to_vec(&(&base, sources.fingerprints()))?).sha256;
+        Ok((base, key))
     };
     let sources = super::client_hidden::Sources::read(&root, &store.identity)?;
-    let key = identity(&sources)?;
+    let (base_key, key) = identity(&sources)?;
     let cache = root.join(".boom/cache/client-entry");
     fs::create_dir_all(&cache)?;
     jdk::plain_chain(&cache)?;
@@ -438,7 +442,8 @@ pub(crate) fn prepare(
             key == identity(&super::client_hidden::Sources::read(
                 &root,
                 &store.identity
-            )?)?,
+            )?)?
+            .1,
             "Client inputs changed during cache verification"
         );
         // A disk cache hit cannot seed the in-process assembler shortcut.
@@ -508,6 +513,8 @@ pub(crate) fn prepare(
         &phases,
         &lookup,
         &mut sites,
+        &base_key,
+        &forms,
         retry,
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
@@ -554,7 +561,8 @@ pub(crate) fn prepare(
         key == identity(&super::client_hidden::Sources::read(
             &root,
             &store.identity
-        )?)?,
+        )?)?
+        .1,
         "Client inputs changed during translation"
     );
     files::write_atomic(&path, &serde_json::to_vec_pretty(&receipt)?)?;

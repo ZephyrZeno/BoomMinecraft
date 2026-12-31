@@ -251,8 +251,20 @@ fn source(
             .context("Missing ClassLoader definition boundary")?;
         writeln!(body, "HF_STOP EQU {}", index + 1)?;
         body.push_str(&plan.kernel(sources)?);
-        body=body.replace("exception_type DWORD 0,0","exception_type DWORD 0,0\nhf_report DWORD 04D524F46h,0,0,0\nhf_capture BYTE 65535 DUP(0)")
-            .replace("mov r8d,2168","mov r8d,DWORD PTR [hf_report+4]\n add r8d,2184");
+        use super::client_hidden::{MAGIC, MAX_CLASS, TRAILER};
+        let extra = format!(
+            "exception_type DWORD 0,0\nhf_report DWORD 0{:08X}h,0\n DWORD {} DUP(0)\nhf_capture BYTE {} DUP(0)",
+            u32::from_le_bytes(MAGIC),
+            (TRAILER - 8) / 4,
+            MAX_CLASS
+        );
+        body = body.replace("exception_type DWORD 0,0", &extra).replace(
+            "mov r8d,2168",
+            &format!(
+                "mov r8d,DWORD PTR [hf_report+4]\n add r8d,{}",
+                REPORT_BYTES + TRAILER
+            ),
+        );
         definition = Some(index);
     }
     for (i, name) in missing.iter().enumerate() {
@@ -863,12 +875,11 @@ pub(crate) fn launch(
             validate_route(selector, &result)?;
             let observation =
                 pending.observe(&bytes, plan, sources, can_capture(&result, plan, &bytes))?;
+            let (matched, initialized) = observation.masks();
             eprintln!(
-                "BoomAOT: {}.<clinit> exit {}, matched {:#x}, initialized {:#x}, requested {} bytes",
+                "BoomAOT: {}.<clinit> exit {}, matched {matched}, initialized {initialized}, requested {} bytes",
                 result.stage,
                 result.exit,
-                observation.matched,
-                observation.initialized,
                 observation.requested.as_ref().map_or(0, |f| f.size)
             );
             checks.push(json!({"target":target,"isolated":true,"main_invoked":false,
@@ -1030,7 +1041,8 @@ mod tests {
             512,
         )?;
         assert!(body.contains("boom_m19 PROC\n jmp hf_define"));
-        assert!(body.contains("add r8d,2184"));
+        assert!(body.contains("add r8d,2240"));
+        assert!(body.contains("hf_report DWORD 0324D4648h,0\n DWORD 16 DUP(0)"));
         let dir = tempfile::tempdir()?;
         assemble_entry(dir.path(), &live, &body, &missing)?;
         let (plan, sources) = live.forms.as_mut().unwrap();
@@ -1054,6 +1066,21 @@ mod tests {
             512,
         )?;
         assert!(body.contains("call boom_field_map0"));
+        let dir = tempfile::tempdir()?;
+        assemble_entry(dir.path(), &live, &body, &missing)?;
+        let (plan, sources) = live.forms.as_mut().unwrap();
+        sources.bytes.resize(
+            super::super::client_hidden::LIMIT,
+            super::super::client_hidden::tests::fixture(),
+        );
+        plan.forms = sources.fingerprints();
+        let body = source(
+            &live,
+            &missing,
+            &["--gameDir".into(), "中文 目录".into()],
+            512,
+        )?;
+        assert!(body.contains("DWORD 0,0") && body.contains(",485,2147483648,0,56"));
         let dir = tempfile::tempdir()?;
         assemble_entry(dir.path(), &live, &body, &missing)?;
         Ok(())

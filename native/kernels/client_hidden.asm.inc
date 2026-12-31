@@ -301,8 +301,11 @@ hf_find:
  mov eax,DWORD PTR [rsp+40]
  cmp eax,DWORD PTR [r15+48]
  jne hf_next
+ ; Row +44 holds a bit within the pair at byte offset +52.
  mov eax,DWORD PTR [r15+44]
- test DWORD PTR [hf_report+8],eax
+ mov ecx,DWORD PTR [r15+52]
+ lea r10,hf_report
+ test DWORD PTR [r10+rcx+8],eax
  jnz hf_next
  cmp r13d,DWORD PTR [r15+32]
  jne hf_next
@@ -364,7 +367,9 @@ hf_claim:
  cmp DWORD PTR [rbx+12],128
  jae hf_limit
  mov eax,DWORD PTR [r15+44]
- or DWORD PTR [hf_report+8],eax
+ mov ecx,DWORD PTR [r15+52]
+ lea r10,hf_report
+ or DWORD PTR [r10+rcx+8],eax
  inc DWORD PTR [rbx+12]
  mov QWORD PTR [rsp+48],0
  lea rcx,boom_trace_pool
@@ -449,7 +454,9 @@ hf_install:
  jne hf_failed
 hf_initialized:
  mov eax,DWORD PTR [r15+44]
- or DWORD PTR [hf_report+12],eax
+ mov ecx,DWORD PTR [r15+52]
+ lea r10,hf_report
+ or DWORD PTR [r10+rcx+12],eax
  jmp hf_leave
 hf_failed:
  xor edi,edi
