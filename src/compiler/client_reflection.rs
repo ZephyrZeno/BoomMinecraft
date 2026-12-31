@@ -757,6 +757,8 @@ pub(super) fn verify(
     ensure!(
         group.matches_unit(unit, &Symbols::new()?.module(&text).0)
             && defs.contains("boom_client_nesting")
+            && link.defines(super::client_handles::HOLDERS)
+            && refs.contains(super::client_handles::HOLDERS)
             && link.defines(&format!("boom_t{}", h.object_array))
             && refs.contains(&format!("boom_t{}", h.object_array)),
         "Different nesting service or Object[] layout"

@@ -13,7 +13,14 @@ use std::{
     fmt::Write,
 };
 
-pub(super) const SPECS: [Spec; 3] = [
+pub(super) const NESTMATES: Spec = (
+    "jdk/internal/reflect/Reflection",
+    "areNestMates",
+    "(Ljava/lang/Class;Ljava/lang/Class;)Z",
+    0x109,
+    3,
+);
+pub(super) const SPECS: [Spec; 4] = [
     (
         "java/lang/Class",
         "getSimpleBinaryName0",
@@ -35,6 +42,7 @@ pub(super) const SPECS: [Spec; 3] = [
         0x102,
         2,
     ),
+    NESTMATES,
 ];
 const UNAVAILABLE: u32 = u32::MAX;
 
@@ -190,6 +198,18 @@ impl Plan {
                 "Different Class nesting operation"
             );
             let id = m.method;
+            if name == NESTMATES.1 {
+                // This is a static Reflection native. Only its declaring class
+                // is initialized, never the classes represented by its arguments.
+                asm.push_str(&super::batch_frames::native_adapter(
+                    id,
+                    m.class_id,
+                    super::client_handles::HOLDERS,
+                    "boom_client_nesting",
+                    op,
+                ));
+                continue;
+            }
             writeln!(
                 asm,
                 ".code\nboom_m{id} PROC\n jmp boom_m{id}_native\nboom_m{id} ENDP\nboom_m{id}_native PROC\n mov r9d,{op}\n jmp boom_client_nesting\nboom_m{id}_native ENDP"
@@ -215,6 +235,37 @@ mod tests {
         assert_eq!(pack(&mut t, "()V")?, 4);
         assert_eq!(t, [0, 3, 0xd8010041, 0xdc00, 3, 0x00290028, 0x0056]);
         assert!(pack(&mut t, "").is_err());
+        Ok(())
+    }
+    #[test]
+    fn nestmates_use_the_handle_class_table_and_a_static_frame() -> Result<()> {
+        let p = Plan {
+            rows: vec![[0; 5]; 4],
+            text: vec![0],
+        };
+        let mut entries: Vec<Method> = SPECS
+            .into_iter()
+            .enumerate()
+            .map(|(i, (owner, name, desc, access, operation))| Method {
+                method: 80 + i,
+                class_id: if owner == "java/lang/Class" { 0 } else { 1 },
+                class_sha256: "0".repeat(64),
+                name: name.to_owned(),
+                descriptor: desc.to_owned(),
+                access,
+                operation,
+                assembly_unit: 0,
+            })
+            .collect();
+        let asm = p.source(4, 16, 4, &entries)?;
+        assert!(asm.contains("lea rcx,boom_class1\n"));
+        assert!(
+            asm.contains("lea r8,boom_client_handle_classes\n mov r9d,3\n jmp boom_client_nesting")
+        );
+        assert!(asm.contains("boom_trace_method83"));
+        assert!(!asm.contains("boom_trace_method82"));
+        entries[3].access = 0x101;
+        assert!(p.source(4, 16, 4, &entries).is_err());
         Ok(())
     }
     #[test]

@@ -111,7 +111,7 @@ const EXTERNAL: [&str; SPECS.len() - 1] = [
     "boom_client_static_field_base",
     "boom_client_member_init",
 ];
-const HOLDERS: &str = "boom_client_handle_classes";
+pub(super) const HOLDERS: &str = "boom_client_handle_classes";
 const SELECTORS: &str = "boom_client_handle_selectors";
 const SENSITIVE: u32 = 1 << 30;
 // Separate from method slots and the unavailable <clinit> sentinel.

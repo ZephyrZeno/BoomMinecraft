@@ -548,6 +548,7 @@ impl Services {
                 if (folder == client_process::GROUP && b.name == super::client_domains::NAME)
                     || folder == client_reflection::GROUP
                         && (b.name == "invoke0"
+                            || b.name == super::client_nesting::NESTMATES.1
                             || super::client_fields::SPECS
                                 .iter()
                                 .any(|spec| spec.0 == s.owner && spec.1 == b.name))
@@ -679,7 +680,14 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 220);
+        assert_eq!(specs.len(), 221);
+        let (owner, name, desc, access, op) = super::super::client_nesting::NESTMATES;
+        assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
+            && s.owner == owner
+            && s.name == name
+            && s.descriptor == desc
+            && s.access == access
+            && s.operation == Some(op)));
         assert!(specs.iter().any(|s| s.group == client_workers::GROUP
             && s.owner == UNSAFE
             && s.name == "allocateInstance"

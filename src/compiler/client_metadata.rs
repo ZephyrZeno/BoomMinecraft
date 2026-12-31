@@ -555,6 +555,7 @@ pub(super) fn build(
     for (owner, name, desc, access, _) in super::client_invoke::SPECS
         .into_iter()
         .chain(super::client_fields::SPECS)
+        .chain([super::client_nesting::NESTMATES])
     {
         let (_, id) = client_reflection::member(session.catalog(), owner, name, desc, access)?;
         ensure!(
