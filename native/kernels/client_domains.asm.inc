@@ -1,10 +1,10 @@
 ; Client ACCP192/2. Class.getProtectionDomain0 returns the raw VM domain.
-; Only original, unsigned application library sources have factory slots.
+; Only original libraries and the verified signed client have factory slots.
 ; The Java loader owns the canonical CodeSource -> ProtectionDomain cache.
 ; Do not hold the access stack lock while calling Java or allocating.
 .code
 
-; (Context32, source {UTF16*,length,loader}, canonical loader) -> ProtectionDomain
+; (Context32, source {UTF16*,length,loader,chain*}, canonical loader) -> ProtectionDomain
 cd_from_source PROC PRIVATE FRAME
  push rbx
  .pushreg rbx
@@ -74,7 +74,21 @@ cd_from_source PROC PRIVATE FRAME
  jz cd_factory_bad
  mov r12,rax
 
- ; Construct CodeSource with the unsigned CodeSigner[] overload.
+ ; A non-null chain requires a real, fully constructed CodeSigner[].
+ mov rsi,QWORD PTR [rsi+16]
+ test rsi,rsi
+ jz cd_unsigned
+ mov rcx,rbx
+ mov rdx,rsi
+ call cd_signers
+ cmp DWORD PTR [rbx],0
+ jne cd_factory_zero
+ cmp QWORD PTR [rbx+16],0
+ jne cd_factory_zero
+ test rax,rax
+ jz cd_factory_bad
+ mov rsi,rax
+cd_unsigned:
  lea rcx,boom_class@CD_SOURCE@
  mov rdx,rbx
  call boom_class_ensure32
@@ -91,7 +105,7 @@ cd_from_source PROC PRIVATE FRAME
  mov r13,rax
  mov QWORD PTR [rsp+32],rax
  mov QWORD PTR [rsp+40],r12
- mov QWORD PTR [rsp+48],0
+ mov QWORD PTR [rsp+48],rsi
  mov rcx,rbx
  lea rdx,[rsp+32]
  call boom_m@CD_NEW_SOURCE@
@@ -221,7 +235,7 @@ boom_client_class_domain PROC FRAME
  dec ecx
  cmp ecx,DWORD PTR [rax+4]
  jae cd_bad
- shl rcx,4
+ imul rcx,rcx,24
  add rcx,QWORD PTR [rax+8]
  mov r15,rcx
  cmp r14d,DWORD PTR [r15+12]
@@ -322,7 +336,7 @@ cd_done:
 boom_client_class_domain ENDP
 
 ; (Context32, validated ACCP192/2, frame class ID) -> canonical non-null
-; ProtectionDomain. Never infer a source for signed, hidden or unknown classes.
+; ProtectionDomain. Use only the compiler-verified source for this class.
 ; Do not run the declaring class initializer just to obtain the Class mirror.
 cd_stack_domain PROC PRIVATE FRAME
  push rbx

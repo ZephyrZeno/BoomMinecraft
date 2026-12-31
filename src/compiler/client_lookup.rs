@@ -44,6 +44,7 @@ pub(super) struct Roots {
     pub hidden_methods: Ids,
     pub holder_methods: Ids,
     pub species_factories: Ids,
+    pub certificate_extensions: Ids,
     pub variable_methods: Ids,
     #[serde(
         serialize_with = "write_callbacks",
@@ -67,6 +68,7 @@ impl Default for Roots {
             hidden_methods: Ids::new(),
             holder_methods: Ids::new(),
             species_factories: Ids::new(),
+            certificate_extensions: Ids::new(),
             variable_methods: Ids::new(),
             callbacks: [0; client_process::CALLBACKS.len()],
         }
@@ -96,6 +98,7 @@ impl Roots {
     // headers checks the shard and individual payload digests at the same time.
     pub(super) fn read(store: &Store, input: &crate::lock::InputLock) -> Result<Self> {
         let mut providers = client_services::Scan::read(input)?;
+        let mut signed = super::client_signers::Entries::default();
         let mut result = Self::default();
         let mut early = [None; EARLY.len()];
         let mut variables = super::client_varhandles::Callbacks::default();
@@ -113,6 +116,9 @@ impl Roots {
                     "Different lookup source"
                 );
                 providers.domains.capture(&h)?;
+                if providers.domains.signed_client(h.class_id) {
+                    signed.capture(&h)?;
+                }
                 for m in &h.methods {
                     ensure!(m.id == next, "Noncontiguous lookup method ids");
                     next += 1;
@@ -160,6 +166,11 @@ impl Roots {
                     continue;
                 }
                 client_process::capture(&h, &mut callbacks)?;
+                for m in &h.methods {
+                    if super::client_signers::extension(&h, m) {
+                        result.certificate_extensions.insert(m.id);
+                    }
+                }
                 variables.capture(&h);
                 // These JDK-generated entry points are stored in LambdaForm.vmentry.
                 // No invokestatic in the ordinary dependency graph names them.
@@ -201,6 +212,7 @@ impl Roots {
             result.load_class.is_some(),
             "Missing ClassLoader.loadClass(String)"
         );
+        signed.verify()?;
         result.domains = std::mem::take(&mut providers.domains);
         result.providers = providers.finish();
         result.variable_methods = variables.finish();
@@ -351,6 +363,14 @@ impl Roots {
                     .filter(|id| seen.insert(*id)),
             );
         }
+        if needed.is_empty() {
+            needed.extend(
+                self.certificate_extensions
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
     }
 
     pub(super) fn verify_map(
@@ -438,6 +458,12 @@ impl Roots {
             );
             Ok(())
         })?;
+        for id in &self.certificate_extensions {
+            ensure!(
+                link.defines(&format!("boom_m{id}")) && link.defines(&format!("boom_m{id}_body")),
+                "Missing signed-client certificate extension constructor {id}"
+            );
+        }
         for id in &self.species_factories {
             ensure!(
                 link.defines(&format!("boom_m{id}")) && link.defines(&format!("boom_m{id}_body")),

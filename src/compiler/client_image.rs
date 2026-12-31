@@ -1,7 +1,7 @@
 //! Link the verified client graph for a no-account startup diagnostic.
 //! Missing Java providers get distinct non-returning *stops*. They stay
 //! unresolved for application linking, even when the diagnostic PE runs.
-use super::client_entry::{LOGGING, LaunchInputs, SWITCH};
+use super::client_entry::{LOGGING, LaunchInputs, SWITCH, TIMER};
 use crate::{
     assembly_cache,
     files::{self, FileDigest},
@@ -216,13 +216,18 @@ fn source(
             index + 6
         )?;
     }
-    if let Some([log, switch]) = inputs.initializers {
+    if let Some([log, switch, timer]) = inputs.initializers {
         ensure!(
-            log.class != switch.class && log.method != switch.method,
+            log.class != switch.class
+                && log.method != switch.method
+                && timer.class != log.class
+                && timer.class != switch.class
+                && timer.method != log.method
+                && timer.method != switch.method,
             "Duplicate diagnostic target"
         );
         writeln!(classes, "BOOM_INIT_CHECKS EQU 1")?;
-        for (binding, target) in [("LOG", log), ("SWITCH", switch)] {
+        for (binding, target) in [("LOG", log), ("SWITCH", switch), ("TIMER", timer)] {
             writeln!(classes, "EXTERN boom_class{}:BYTE", target.class)?;
             writeln!(
                 classes,
@@ -510,9 +515,9 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
         error,
     ] = words;
     let label = match state {
-        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16 | 19 | 20) => "unopened",
-        1 if matches!(stage, 1..=5 | 19 | 20) && matches!(cleanup, 1 | 4 | 5) => "open",
-        2 if matches!(stage, 1..=5 | 19 | 20) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=9) => {
+        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16 | 19..=21) => "unopened",
+        1 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 1 | 4 | 5) => "open",
+        2 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=9) => {
             ensure!(
                 [entered, exits, exited, joined]
                     .iter()
@@ -525,7 +530,7 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
             "closed"
         }
         3 if error != 0
-            && (stage == 16 || matches!(stage, 1..=5 | 19 | 20) && matches!(cleanup, 4 | 6)) =>
+            && (stage == 16 || matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 4 | 6)) =>
         {
             "failed"
         }
@@ -612,6 +617,8 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         LOGGING
     } else if stage == 20 {
         SWITCH
+    } else if stage == 21 {
+        TIMER
     } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
@@ -646,7 +653,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         _ => anyhow::bail!("Invalid cleanup status"),
     };
     let started = match stage {
-        1..=5 | 16 | 19 | 20 => 3,
+        1..=5 | 16 | 19..=21 => 3,
         15 => 1,
         _ => 0,
     };
@@ -655,7 +662,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             && match cleanup {
                 0 | 7 => matches!(lifecycle, 0 | 9 | 15),
                 8 | 9 => !matches!(stage, 0 | 17) && matches!(lifecycle, 0 | 9 | 15),
-                10..=13 => matches!(stage, 1..=16 | 19 | 20) && matches!(lifecycle, 0 | 9 | 15),
+                10..=13 => matches!(stage, 1..=16 | 19..=21) && matches!(lifecycle, 0 | 9 | 15),
                 1 => matches!(lifecycle, 1 | 3),
                 2 => lifecycle == 3,
                 3 => matches!(lifecycle, 1 | 7),
@@ -676,7 +683,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
                 88 => stage == 0 || stage == 4 || stage >= 6,
                 89 => stage == 5 && kind == 0 && pending == 0 && cleanup == 0,
                 90 => stage == 2 && phase2 != 0 && kind == 0 && pending == 0,
-                91 => matches!(stage, 19 | 20) && kind == 0 && pending == 0 && cleanup == 0,
+                91 => matches!(stage, 19..=21) && kind == 0 && pending == 0 && cleanup == 0,
                 _ => false,
             },
         "Inconsistent startup diagnostic"
@@ -802,9 +809,10 @@ fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -
 fn validate_route(selector: &str, stop: &Stop) -> Result<()> {
     ensure!(
         match selector {
-            "M" => !matches!(stop.stage, LOGGING | SWITCH) && stop.exit != 91,
+            "M" => !matches!(stop.stage, LOGGING | SWITCH | TIMER) && stop.exit != 91,
             "L" => stop.stage == LOGGING,
             "S" => stop.stage == SWITCH,
+            "T" => stop.stage == TIMER,
             _ => false,
         },
         "Inconsistent client diagnostic entry"
@@ -861,7 +869,7 @@ pub(crate) fn launch(
         })
         .transpose()?;
     let mut checks = Vec::new();
-    if let Some([log, switch]) = inputs.initializers
+    if let Some([log, switch, timer]) = inputs.initializers
         && stop.stage == "Main.main"
         && stop.exit == 87
         && stop.cleanup_error.is_none()
@@ -869,7 +877,7 @@ pub(crate) fn launch(
     {
         // Keep Main's real stop. Each extra child starts from a fresh heap
         // and exits before the application argument array is constructed.
-        for (selector, target) in [("L", log), ("S", switch)] {
+        for (selector, target) in [("L", log), ("S", switch), ("T", timer)] {
             let dir = tempfile::Builder::new()
                 .prefix("initializer-")
                 .tempdir_in(work.path())?;
@@ -1122,6 +1130,12 @@ mod tests {
         assert!(validate_route("S", &log).is_err() && validate_route("M", &log).is_err());
         wire[8] = 20;
         validate_route("S", &decode(&wire, 91, &[])?)?;
+        wire[8] = 21;
+        let timer = decode(&wire, 91, &[])?;
+        validate_route("T", &timer)?;
+        assert!(validate_route("M", &timer).is_err() && validate_route("L", &timer).is_err());
+        wire[8] = 22;
+        assert!(decode(&wire, 91, &[]).is_err());
         wire[8] = 5;
         assert!(decode(&wire, 91, &[]).is_err());
         wire[12] = 89;
@@ -1152,6 +1166,10 @@ mod tests {
             Initializer {
                 class: 121,
                 method: 15,
+            },
+            Initializer {
+                class: 122,
+                method: 16,
             },
         ]);
         let body = source(&inputs, &[], &["1.21.1".into()], 512)?;

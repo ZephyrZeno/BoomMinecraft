@@ -30,6 +30,7 @@ app_mirror DQ test_loader,0
 boom_client_domain_slots DD 0,1
 source_row DQ 0
  DD 0,1
+ DQ 0
 boom_client_domain_table DD 2,1
  DQ source_row
 domain_roots DQ 0,0

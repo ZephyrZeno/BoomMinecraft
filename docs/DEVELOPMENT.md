@@ -278,7 +278,7 @@ JDK 21 会在运行中为方法句柄生成新的类。启动流程识别两条�
 
 **验证范围**　无账号的 `Main.main` 在解析参数时停止，尚未请求隐藏类。下述测试分别提前执行了特定的类初始化或调用入口。下文区分启动器的自动编译、独立复跑和实际初始化结果。
 
-- 类型分支测试最初能初始化 8 份隐藏类。`SwitchBootstraps.<clinit>` 在偏移 294 先用到了 1,049 字节的 `LambdaForm$DMH.invokeStatic`，随后请求了 1,063 字节的 `invokeStaticInit`。[隔离检查](#隔离检查两个类初始化方法)在 `play` 流程内保存了后者，内容与两次独立捕获逐字节一致。打包版下次启动自动编译了它。隔离进程成功初始化全部 9 份所需的隐藏类，`SwitchBootstraps` 首次初始化完成，退出码为 91。
+- 类型分支测试最初能初始化 8 份隐藏类。`SwitchBootstraps.<clinit>` 在偏移 294 先用到了 1,049 字节的 `LambdaForm$DMH.invokeStatic`，随后请求了 1,063 字节的 `invokeStaticInit`。[隔离检查](#隔离检查三个类初始化方法)在 `play` 流程内保存了后者，内容与两次独立捕获逐字节一致。打包版下次启动自动编译了它。隔离进程成功初始化全部 9 份所需的隐藏类，`SwitchBootstraps` 首次初始化完成，退出码为 91。
 - 两次隔离测试直接调用了原版 `ezz` 类中接收一个 `long` 且无返回值的调用入口。`MethodHandles.empty` 生成 600 字节的 `LambdaForm$MH`，五次调用分别传入 0、1、最大值、最小值和 −1。`Lookup.findStatic` 查找 `LockSupport.parkNanos` 时生成 863 字节的 `LambdaForm$DMH`，三次调用只传入 0、−1 和最小值。汇编跟踪确认参数在转发时保留了全部 64 位，两次测试随后都到达原版必填参数检查。
 - 先执行字段访问检查再进入 `Main.main`，成功定义了 820 字节的 `LambdaForm$MH`。`DirectMethodHandleAccessor.invokeImpl` 在偏移 41 执行 `invokeExact`，经隐藏类的 `invokeBasic` 和 `DirectMethodHandle$Holder.invokeStatic`，由 `linkToStatic` 调用枚举的 `values()`。隔离复跑观察到 `StreamOpFlag$Type` 和 `Collector$Characteristics` 两次调用都返回了非空结果，程序随后到达原版必填参数检查。
 
@@ -316,7 +316,7 @@ JDK 21 会在运行中为方法句柄生成新的类。启动流程识别两条�
 
 #### 调用方的保护域
 
-`Class.getProtectionDomain0` 的汇编入口先校验类对象和加载器。对于能追溯到锁定的未签名依赖库的应用类，编译器从实际路径生成文件 URI，并按原始类编号记录来源。运行时通过 `URI` 构造方法、`URI.toURL`、`CodeSource` 构造方法和 `SecureClassLoader.getProtectionDomain` 取得保护域。编译器现在核对 41 个运行时回调。带签名的原版 JAR、生成类和来源不明的类不能通过这条路径创建无签名保护域。
+`Class.getProtectionDomain0` 的汇编入口先校验类对象和加载器。对于能追溯到锁定的未签名依赖库的应用类，编译器从实际路径生成文件 URI，并按原始类编号记录来源。运行时通过 `URI` 构造方法、`URI.toURL`、`CodeSource` 构造方法和 `SecureClassLoader.getProtectionDomain` 取得保护域。当时的编译器核对了 41 个运行时回调。带签名的原版 JAR、生成类和来源不明的类不能通过这条路径创建无签名保护域。
 
 汇编运行时在调用 JDK 期间释放访问控制锁，返回后核对对象类型，再把根引用和绑定状态一起写入访问控制表。两个线程同时首次查询时必须得到同一个对象。未绑定的应用类在查询失败时保留错误，不能用空值取得默认的全部权限。
 
@@ -479,6 +479,22 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 使用同一份打包程序复用缓存后，两项检查再次返回 91，临时程序退出后工作线程全部回收。日志初始化实际使用的隐藏类集合略有差异，两次都包含第 30 和第 32 份定义。无账号主入口均在 `OptionParser.ensureRequiredOptions` 偏移 33 报告缺少 `accessToken`。这两项检查独立于主入口，未进入主菜单。
 
+### 已签名的 1.21.1 客户端类
+
+原版 `Main.main` 创建两个计时器后，在字节码偏移 587 读取 `gvu.a`。隔离检查发现，`gvu` 初始化触发日志系统的权限检查时，`AccessController.getContext` 无法取得这个游戏类的保护域。之前的来源表只收录了未签名依赖库。
+
+[离线核对工具](../java/tools/VerifyJarSigners.java)在开发阶段通过启用签名验证的 `JarFile` 读完锁定的 JAR。8,269 个类条目有同一个签名者，证书路径含四张 X.509 证书，签名者没有时间戳。该工具只用于建立开发对照，不参与启动。核对范围限于这份文件和签名记录，不检查系统信任或证书吊销状态。
+
+[BoomAOT](../src/compiler/client_signers.rs) 核对文件长度、整个 JAR 和 `META-INF/MOJANGCS.RSA` 的 SHA-256，按 `CodeSigner.getSignerCertPath()` 的顺序提取并逐张核对证书。首次编译和复用缓存都会检查类的加载器、来源和条目名。要复核类清单摘要，可按条目名的 UTF-8 字节升序排列所有类，依次写入四字节小端名称长度、名称字节和 32 字节的条目 SHA-256，再对完整序列计算 SHA-256。其他签名 JAR 和生成类不继承这个来源。
+
+[汇编运行时](../native/kernels/client_signers.asm.inc) 通过已翻译的 JDK 方法构造证书、证书路径和 `CodeSigner[1]`，传给 `CodeSource`，由定义加载器缓存保护域。证书解析失败时保留异常，停止创建保护域。为支持 `CertificateExtensions.parseExtension` 的反射调用，编译器保留了 `java.base` 中匹配 `(Boolean, Object)` 签名的公开扩展构造方法。
+
+**打包版验证**　504 项库测试和三项 x64 集成测试通过。核对生成的目标文件后，确认 8,269 个原版类共用签名来源槽 71，26,306 个未签名库类仍使用之前的 70 个来源。25 个证书扩展构造方法均有汇编方法体，并已进入反射和方法句柄分派表。
+
+首次编译和复用缓存时，`LogUtils` 和 `SwitchBootstraps` 的隔离检查都返回 91。`gvu.<clinit>` 在偏移 13 调用 `LogUtils.getLogger`，经 `StackWalker.getCallerClass` 进入 `StackStreamFactory.init`，在偏移 0 遇到未接入客户端的 `checkStackWalkModes()Z`（`boom_m43005`，退出码 86）。三个进程启动的 3、2、3 个工作线程均已回收。无账号主入口仍在原版必填参数检查处停止。
+
+另一轮隔离测试使用同一组目标文件，在计时器进程停止时读取已发布的保护域。签名者数量为 1，时间戳为空，证书路径中的四份编码按顺序与离线对照逐字节一致。另测了初始化顺序的影响。先初始化日志后，`AccessController.getProtectionDomain` 和 `Class.getProtectionDomain0` 对 `gvu` 和 `Main` 返回同一个保护域。若在 JDK 启动完成后立即从测试入口查询，加载安全属性时创建清理线程，`AccessController.getContext` 仍会报告状态 7。这个更早的调用顺序尚待处理。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
@@ -493,15 +509,15 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 诊断使用临时工作目录和独立的 `--gameDir`，只传版本号、隔离路径、资源目录和资源索引。启动过程不读取账号信息。此时堆上限为 1 GiB。程序退出后清除临时映像，在 `.boom/startup/client-<key>.json` 保存本次结果。检查 `main_invoked` 可判断是否实际调用了入口。
 
-#### 隔离检查两个类初始化方法
+#### 隔离检查三个类初始化方法
 
 开发者可以运行 `dist/launcher/boom.exe play --diagnose-initializers`。此选项与 `--auth-file`、`--dry-run` 互斥，玩家界面不提供该选项。
 
 1. 先执行正常的无账号入口。只有 `Main.main` 因必填选项缺失停止且清理成功，才进行额外检查。
-2. 启动器用同一个临时程序分别创建两个独立进程，各自执行 JDK 启动阶段，随后只检查 `LogUtils` 或 `SwitchBootstraps` 的类初始化。编译器先核对加载器、来源、摘要、类状态和已汇编的初始化方法。子进程不调用 `Main.main`。
-3. 两次检查共用同一组已编译的隐藏类。启动器汇总新请求，按完整记录去重，保留查找类不同的请求，再核对缓存并按顺序写入。默认最多为这些检查再编译一次，可用 `--diagnose-initializers=N` 设置 0 至 32 次。设为 0 仍会保存合格的新定义，留给下次启动编译。
+2. 启动器用同一个临时程序创建三个独立进程。各进程执行 JDK 启动阶段后，分别检查日志工具 `LogUtils`、类型分支 `SwitchBootstraps` 和原版计时器 `gvu` 的类初始化。编译器先核对加载器、来源、摘要、类状态和已汇编的初始化方法。子进程不调用 `Main.main`。
+3. 三次检查共用同一组已编译的隐藏类。启动器汇总新请求，按完整记录去重，保留查找类不同的请求，再核对缓存并按顺序写入。默认最多为这些检查再编译一次，可用 `--diagnose-initializers=N` 设置 0 至 32 次。设为 0 仍会保存合格的新定义，留给下次启动编译。
 
-报告的 `stop` 保留原版入口结果。`initializer_checks` 分别记录两个进程的调用栈、退出码及隐藏类请求，`hidden_forms_added` 记录本轮新增的定义数。
+报告的 `stop` 保留原版入口结果。`initializer_checks` 分别记录三个进程的调用栈、退出码及隐藏类请求，`hidden_forms_added` 记录本轮新增的定义数。
 
 遇到缺失的实现时，汇编入口记录第一个缺失符号和最多 128 层调用栈。主线程保存现场并逐层释放跟踪记录，随后唤醒正在等待引用或对象通知的线程。工作线程退出并回收后，主线程才会关闭等待服务、等待信号分发线程退出并释放线程注册表。若模块查询因缺少实现而中断，运行时会核对主线程栈中未返回的查询数量。计数与实际活动调用数一致且所有线程都已解绑后，才会释放映射。`stop.workers` 记录线程启动、执行、等待、退出、回收和停止请求的计数。结合 `dispatcher_joined`、`registry_destroyed` 和 `cleanup_error` 可以区分启动停点与清理失败。未知的运行时符号会使链接失败。
 
@@ -518,9 +534,9 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 ### 客户端链接结果
 
-在 32 份隐藏类定义下，打包版生成了 506,561 个汇编方法体、227 个启动报告统计的原生方法适配和 339,526 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
+在 32 份隐藏类定义下，打包版生成了 506,584 个汇编方法体、227 个启动报告统计的原生方法适配和 339,576 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
 
-将 2,092 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,237 个未解析符号**。本次接入 `AccessController.getProtectionDomain` 解决了 `boom_m56254`。跟进类字面量依赖后新增了 6 个缺口，分别来自 JDK 的共享内存调试传输、Netty 的 4 个 Unix 套接字原生方法和 `LzmaFrameEncoder` 引用的类。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
+将 2,095 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,237 个未解析符号**。接入原版签名来源后新增了 23 个方法体和 50 个调用入口，未解析符号清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |

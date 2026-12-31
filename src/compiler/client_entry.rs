@@ -239,7 +239,7 @@ pub(crate) struct LaunchInputs {
     pub string_array: usize,
     pub(super) forms: Option<(super::client_hidden::Plan, super::client_hidden::Sources)>,
     pub classes: std::collections::BTreeMap<usize, String>,
-    pub(super) initializers: Option<[Initializer; 2]>,
+    pub(super) initializers: Option<[Initializer; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -251,7 +251,11 @@ pub(super) struct Initializer {
 pub(super) const LOGGING: &str = "com/mojang/logging/LogUtils";
 pub(super) const SWITCH: &str = "java/lang/runtime/SwitchBootstraps";
 
-// Resolve the two original bootstrap paths against this image. Never accept
+// First client-game static field read after the Guava timers in the locked
+// 1.21.1 Main.main (bytecode 587, getstatic gvu.a).
+pub(super) const TIMER: &str = "gvu";
+
+// Resolve the original initialization paths against this image. Never accept
 // a class name, nominal number or entry address from the command line.
 fn initializer(
     store: &Store,
@@ -373,12 +377,22 @@ fn inspect(
             "bootstrap",
             "jdk:java.base",
         )?;
+        let timer = initializer(
+            store,
+            lookup,
+            &summary.link,
+            TIMER,
+            "vanilla-application",
+            super::client_signers::GAME,
+        )?;
         ensure!(
             classes.get(&log.class).is_some_and(|s| s == LOGGING)
-                && classes.get(&switch.class).is_some_and(|s| s == SWITCH),
+                && classes.get(&switch.class).is_some_and(|s| s == SWITCH)
+                && classes.get(&timer.class).is_some_and(|s| s == TIMER)
+                && lookup.domains.signed_client(timer.class),
             "Different initializer runtime identities"
         );
-        Some([log, switch])
+        Some([log, switch, timer])
     } else {
         None
     };
@@ -442,7 +456,7 @@ pub(crate) fn prepare(
         // The retry may extend only the hidden-class suffix. Pin everything
         // else separately, including the compiler, assembler and IR index.
         let base = files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v44",
+            "client-entry-graph-v45",
             super::client_jimage::modules(&input.java)?,
             &root,
             entry,

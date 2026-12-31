@@ -311,7 +311,7 @@ enum Commands {
         auth_file: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
-        /// Also check logging and type-switch initialization in isolated, account-free processes.
+        /// Also check logging, type switches and the client timer in isolated, account-free processes.
         /// Optionally limit automatic rebuilds for newly discovered JDK classes (default 1).
         #[arg(long, num_args=0..=1, default_missing_value="1", value_name="REBUILDS",
             value_parser=clap::value_parser!(u8).range(0..=32), conflicts_with_all=["auth_file","dry_run"])]

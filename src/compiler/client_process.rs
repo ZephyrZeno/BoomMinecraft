@@ -123,9 +123,10 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 27 to 30 construct file exceptions via the original Java methods.
 // Slots 31 to 33 construct performance buffers and their exceptions.
 // Slots 34 and 35 construct ZIP errors. Slot 36 constructs reflected Fields.
-// Slots 37..41 build an unsigned code source and use the defining loader's cache.
+// Slots 37..41 build a code source and use the defining loader's cache.
 // Slots 41..45 materialize Unsafe.allocateInstance failures.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 45] = [
+// Slots 45..49 construct the verified client's signer and certificate path.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 49] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -291,6 +292,25 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 45] = [
         1,
     ),
     ("java/lang/Class", "getName", "()Ljava/lang/String;", 1),
+    (super::client_signers::X509, "<init>", "([B)V", 1),
+    (
+        super::client_signers::PATH,
+        "<init>",
+        "(Ljava/util/List;)V",
+        1,
+    ),
+    (
+        super::client_signers::SIGNER,
+        "<init>",
+        "(Ljava/security/cert/CertPath;Ljava/security/Timestamp;)V",
+        1,
+    ),
+    (
+        "java/util/Arrays",
+        "asList",
+        "([Ljava/lang/Object;)Ljava/util/List;",
+        0x89,
+    ),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
@@ -830,6 +850,7 @@ pub(super) fn build(
     body.push_str("CLIENT_ACCESS_DOMAINS EQU 1\n");
     kernels(&mut body);
     body.push_str(&client_domains::kernel(s.catalog(), ids)?);
+    body.push_str(&super::client_signers::kernel(s, ids)?);
     let c = s.catalog();
     let string = java(c, "java/lang/String")?;
     body.push_str(&environment_data(
@@ -981,6 +1002,7 @@ pub(super) fn verify(
     let expected: BTreeSet<_> = ids[..7]
         .iter()
         .chain(&ids[client_domains::CALLBACK_RANGE])
+        .chain(&ids[super::client_signers::CALLBACKS])
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs

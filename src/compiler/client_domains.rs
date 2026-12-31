@@ -1,12 +1,12 @@
-//! Resolve the original client's unsigned code sources. The signed game and
-//! unknown origins must never reach the CodeSource(URL, null) factory.
+//! Bind each source to the original code location. The signed client has
+//! an explicit verified certificate chain. Other signed inputs stay unbound.
 use super::{
     batch_catalog::{Catalog, Header},
     batch_compile::Symbols,
     client_metadata::Group,
     client_process::{CALLBACKS, java},
     client_reflection::words,
-    client_services,
+    client_services, client_signers,
 };
 use crate::{files, lock::LockedFile};
 use anyhow::{Context, Result, ensure};
@@ -45,6 +45,7 @@ struct Source {
     id: String,
     sha256: String,
     uri: String,
+    signer: Option<client_signers::Signer>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,9 +59,14 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn archive(&mut self, file: &LockedFile, signed: bool) -> Result<()> {
-        if signed || file.role != "library" {
+        let signer = if file.id == client_signers::GAME {
+            ensure!(signed, "Missing client signature metadata");
+            Some(client_signers::Signer::read(file)?)
+        } else if !signed && file.role == "library" {
+            None
+        } else {
             return Ok(());
-        }
+        };
         let uri = reqwest::Url::from_file_path(&file.path)
             .map_err(|_| anyhow::anyhow!("Invalid client code source path"))?;
         ensure!(
@@ -74,6 +80,7 @@ impl Plan {
             id: file.id.clone(),
             sha256: file.digest.sha256.clone(),
             uri: uri.to_string(),
+            signer,
         });
         Ok(())
     }
@@ -101,10 +108,18 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn has_source(&self, id: usize) -> bool {
+    pub(super) fn signed_client(&self, id: usize) -> bool {
         self.slots
             .get(id)
-            .is_some_and(|&slot| slot != 0 && (slot as usize) <= self.sources.len())
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| self.sources.get(n as usize))
+            .is_some_and(|s| s.id == client_signers::GAME && s.signer.is_some())
+    }
+
+    pub(super) fn has_source(&self, id: usize) -> bool {
+        self.slots.get(id).is_some_and(|&slot| {
+            slot != 0 && (slot as usize) <= self.sources.len() && !self.signed_client(id)
+        })
     }
 
     pub(super) fn table(&self) -> Result<String> {
@@ -131,6 +146,18 @@ impl Plan {
                 " QWORD OFFSET cd_uri_{i}\n DWORD {},{loader}",
                 source.uri.len()
             )?;
+            ensure!(
+                source.signer.is_some() == (source.id == client_signers::GAME),
+                "Changed client source kind"
+            );
+            if source.signer.is_some() {
+                text.push_str(" QWORD OFFSET cd_client_chain\n");
+            } else {
+                text.push_str(" QWORD 0\n");
+            }
+        }
+        for signer in self.sources.iter().filter_map(|s| s.signer.as_ref()) {
+            signer.emit(&mut text)?;
         }
         for (i, source) in self.sources.iter().enumerate() {
             writeln!(text, "cd_uri_{i} LABEL WORD")?;
@@ -297,6 +324,7 @@ mod tests {
             id: "library".into(),
             sha256: "abc".into(),
             uri: "file:/lib.jar".into(),
+            signer: None,
         });
         lookup.domains = origins;
         for (slot, loader, name) in [
@@ -334,6 +362,11 @@ mod tests {
             }
         }
         body.push_str(&render([23, 24, 25], &[31, 32, 33, 34], &[(7, 89)])?);
+        body.push_str(&client_signers::render(
+            [41, 42, 43],
+            [44, 45, 46],
+            &[47, 48, 49, 50],
+        )?);
         body.push_str(&super::super::batch_frames::native_adapter(
             80,
             4,
@@ -346,6 +379,7 @@ mod tests {
             id: "library".into(),
             sha256: "abc".into(),
             uri: "file:///F:/lib.jar".into(),
+            signer: None,
         });
         plan.capture(&header()?)?;
         let mut symbols_seen = Vec::new();
@@ -377,6 +411,14 @@ mod tests {
             "boom_m32",
             "boom_m33",
             "boom_m34",
+            "boom_m47",
+            "boom_m48",
+            "boom_m49",
+            "boom_m50",
+            "boom_t44",
+            "boom_t45",
+            "boom_t46",
+            "boom_typed_multi_new",
             "boom_t25",
             "boom_layout23",
             "boom_layout24",
