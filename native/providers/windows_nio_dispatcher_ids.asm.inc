@@ -44,7 +44,15 @@ wnid_validate_field PROC PRIVATE
  mov eax,DWORD PTR [rsi+8]
  cmp DWORD PTR [r11+48],eax
  jne wvf_bad
+IF WNID_UFMP_ABI EQ 3
+ ; Client records carry the resolved descriptor type plus one.
+ mov eax,DWORD PTR [rsi+68]
+ test eax,eax
+ jz wvf_bad
+ cmp DWORD PTR [r11+52],eax
+ELSE
  cmp DWORD PTR [r11+52],0
+ENDIF
  jne wvf_bad
  cmp QWORD PTR [r11+56],0
  jne wvf_bad

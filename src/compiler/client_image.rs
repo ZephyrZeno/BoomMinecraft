@@ -294,6 +294,8 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
     let mut imports: BTreeSet<String> = [
         "boom_client_jimage_open",
         "boom_client_jimage_close",
+        "boom_client_memory_open",
+        "boom_client_memory_close",
         "boom_heap_create",
         "boom_heap_ptr",
         "boom_heap_contains",
@@ -469,7 +471,7 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
     let label = match state {
         0 if words == [0; 16] && !matches!(stage, 1..=5 | 16) => "unopened",
         1 if matches!(stage, 1..=5) && matches!(cleanup, 1 | 4 | 5) => "open",
-        2 if matches!(stage, 1..=5) && matches!(cleanup, 0 | 2 | 3 | 4 | 7) => {
+        2 if matches!(stage, 1..=5) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=9) => {
             ensure!(
                 [entered, exits, exited, joined]
                     .iter()
@@ -561,6 +563,8 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         "worker_services"
     } else if stage == 17 {
         "module_image"
+    } else if stage == 18 {
+        "native_memory"
     } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
@@ -586,6 +590,8 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         5 => Some("trace_unwind"),
         6 => Some("worker_shutdown"),
         7 => Some("module_image_shutdown"),
+        8 => Some("native_memory_shutdown"),
+        9 => Some("native_memory_and_module_image_shutdown"),
         _ => anyhow::bail!("Invalid cleanup status"),
     };
     let started = match stage {
@@ -597,6 +603,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         lifecycle & 3 == started
             && match cleanup {
                 0 | 7 => matches!(lifecycle, 0 | 9 | 15),
+                8 | 9 => !matches!(stage, 0 | 17) && matches!(lifecycle, 0 | 9 | 15),
                 1 => matches!(lifecycle, 1 | 3),
                 2 => lifecycle == 3,
                 3 => matches!(lifecycle, 1 | 7),
@@ -610,7 +617,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     ensure!(
         (rc == 86) == (site != 0)
             && (phase2 == 0 || stage == 2)
-            && (!matches!(stage, 16 | 17) || rc == 88)
+            && (!matches!(stage, 16..=18) || rc == 88)
             && match rc {
                 86 => stage != 0,
                 87 => stage != 0 && (kind != 0 || pending != 0),
@@ -938,6 +945,7 @@ mod tests {
         for token in [
             "call boom_java_string_literals_bind_heap",
             "call boom_client_jimage_open",
+            "call boom_client_memory_open",
             "lea rcx,boom_class101",
             "lea rcx,boom_class108",
             "call boom_class_ensure32",
@@ -957,6 +965,7 @@ mod tests {
             "call boom_threads_detach",
             "call boom_provider_thread_bind",
             "call boom_threads_destroy",
+            "call boom_client_memory_close",
             "lea rcx,frames\n call boom_client_jimage_close",
             "call WriteFile",
             "boom_m19 PROC\n mov r10d,1\n jmp boom_unresolved",
@@ -991,6 +1000,32 @@ mod tests {
         data[40] = 0;
         data[12] = 89;
         assert!(decode(&data, 89, &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn writable_memory_initialization_and_close_report_each_owner() -> Result<()> {
+        let mut data = [0u8; REPORT_BYTES];
+        for (dst, value) in data.chunks_exact_mut(4).zip([0x4D4F4F42u32, 5, 18, 88]) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        let initial = decode(&data, 88, &[])?;
+        assert_eq!(initial.stage, "native_memory");
+        assert!(!initial.primordial_attached && initial.cleanup_error.is_none());
+        for (code, name) in [
+            (8, "native_memory_shutdown"),
+            (9, "native_memory_and_module_image_shutdown"),
+        ] {
+            data[44] = code;
+            assert_eq!(decode(&data, 88, &[])?.cleanup_error, Some(name));
+            data[8] = 17;
+            assert!(decode(&data, 88, &[]).is_err());
+            data[8] = 18;
+        }
+        data[44] = 0;
+        data[12] = 87;
+        data[20] = 16;
+        assert!(decode(&data, 87, &[]).is_err());
         Ok(())
     }
 

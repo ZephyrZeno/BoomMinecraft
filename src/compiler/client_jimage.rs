@@ -29,10 +29,6 @@ pub(super) const LIBRARY: (&str, &str) = (
     "boom_jimage_library_pool",
     "boom_jimage_native_library_service",
 );
-pub(super) const COPY: (&str, &str) = (
-    "boom_java_unsafe_field_pool",
-    "boom_provider_jimage_copy_service",
-);
 
 // Other Win32 calls are shared with class-loader, module and file services.
 pub(super) const IMPORTS: &[&str] = &[
@@ -93,7 +89,7 @@ fn image_key(file: &RuntimeFile) -> Result<String> {
 
 // The COFF unit already declares shared imports. Only include the procedures
 // from a kernel that this VM actually binds.
-fn section<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str> {
+pub(super) fn section<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str> {
     let pos = text.find(start).context("Missing JDK kernel section")?;
     let tail = &text[pos..];
     let n = tail.find(end).context("Missing JDK kernel end")? + end.len();
@@ -104,83 +100,17 @@ fn section<'a>(text: &'a str, start: &str, end: &str) -> Result<&'a str> {
     Ok(&tail[..n])
 }
 
-fn append(dst: &mut String, code: &str) {
+pub(super) fn append(dst: &mut String, code: &str) {
     for line in code.lines() {
         if !line.starts_with("EXTERN ")
-            && !(line.starts_with("PUBLIC boom_") && !line.ends_with("_pool"))
+            && !(line.starts_with("PUBLIC boom_")
+                && !line.ends_with("_pool")
+                && !line.ends_with("_counters"))
         {
             dst.push_str(line);
             dst.push('\n');
         }
     }
-}
-
-// The same frame and UFMP validator as the typed heap-memory path, with
-// local space for the bounded read/copy job. Only the five plain primitive
-// reads may enter this path. A miss returns to the original typed handler.
-fn memory() -> Result<String> {
-    let base = include_str!("../../native/runtime/java_unsafe_fields.asm").replace("\r\n", "\n");
-    let valid = section(&base, "uf_pool_valid PROC\n", "uf_pool_valid ENDP")?
-        .replace("uf_pool", "jimg_pool")
-        .replace("jimg_pool_valid PROC\n", "jimg_pool_valid PROC PRIVATE\n");
-    let mem = section(
-        &base,
-        "boom_java_unsafe_memory PROC FRAME\n",
-        "boom_java_unsafe_memory ENDP",
-    )?;
-    let delimiter = " mov rsi,QWORD PTR [r12+8]\n";
-    ensure!(
-        mem.matches(delimiter).count() == 1,
-        "Changed Unsafe receiver boundary"
-    );
-    let prefix = mem
-        .split_once('\n')
-        .unwrap()
-        .1
-        .split_once(delimiter)
-        .unwrap()
-        .0;
-    ensure!(
-        prefix.matches(" sub rsp,56\n").count() == 1
-            && prefix.matches(" .allocstack 56\n").count() == 1
-            && base.contains("uf_widths BYTE 1,1,2,2,4,8,4,8,8\n"),
-        "Changed Unsafe receiver frame"
-    );
-    let mut out = format!(
-        ".const\njimg_widths BYTE 1,1,2,2,4,8,4,8,8\n.code\n{valid}\nJUC_ARRAY_BASE_OFFSET EQU 0\n"
-    );
-    for (label, bytes, src) in [
-        (
-            "jur_",
-            120,
-            include_str!("../../native/providers/jimage_unsafe_read.asm.inc"),
-        ),
-        (
-            "jup_",
-            152,
-            include_str!("../../native/providers/jimage_unsafe_copy.asm.inc"),
-        ),
-    ] {
-        let checker = prefix
-            .replace(" sub rsp,56\n", &format!(" sub rsp,{bytes}\n"))
-            .replace(" .allocstack 56\n", &format!(" .allocstack {bytes}\n"))
-            .replace("um_", label)
-            .replace("uf_pool_valid", "jimg_pool_valid")
-            .replace("uf_widths", "jimg_widths");
-        let marker = ";@ORIGINAL_RECEIVER_PREFIX@";
-        ensure!(
-            src.matches(marker).count() == 1,
-            "Missing JIMAGE receiver check"
-        );
-        append(&mut out, &src.replace(marker, &checker));
-    }
-    for kernel in [
-        include_str!("../../native/kernels/jimage_unsafe_read64.asm.inc"),
-        include_str!("../../native/kernels/jimage_unsafe_copy64.asm.inc"),
-    ] {
-        append(&mut out, kernel);
-    }
-    Ok(out)
 }
 
 // Specialize the shared library lifecycle for a single compiled-in module.
@@ -307,7 +237,6 @@ pub(super) fn emit(
         include_str!("../../native/providers/client_jimage_library.asm.inc"),
     );
     out.push_str(&library()?);
-    out.push_str(&memory()?);
     append(
         &mut out,
         include_str!("../../native/kernels/client_jimage.asm.inc"),
@@ -364,22 +293,16 @@ pub(super) fn verify(
         LIBRARY.0,
         LIBRARY.1,
         NAME.1,
-        COPY.1,
         "boom_client_jimage_open",
         "boom_client_jimage_close",
-        "boom_java_unsafe_jimage_memory",
-        "boom_jimage_owned_scalar_read",
-        "boom_jimage_owned_copy_to_bytes",
     ] {
         ensure!(defs.contains(sym), "Missing module image symbol {sym}");
     }
-    for sym in IMPORTS.iter().copied().chain([
-        NAME.0,
-        COPY.0,
-        "boom_java_unsafe_memory",
-        "boom_threads_current",
-        "boom_object_new",
-    ]) {
+    for sym in IMPORTS
+        .iter()
+        .copied()
+        .chain([NAME.0, "boom_threads_current", "boom_object_new"])
+    {
         ensure!(refs.contains(sym), "Missing module image import {sym}");
     }
     for owner in [DIRECT, IMPL, LINK_ERROR] {
@@ -430,15 +353,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn binding_keeps_the_receiver_gate_and_uses_the_owned_range() -> Result<()> {
-        let asm = memory()?;
-        assert_eq!(asm.matches("call jimg_pool_valid").count(), 2);
-        assert_eq!(asm.matches("call boom_runtime_row").count(), 2);
-        assert!(
-            asm.contains("call boom_jimage_owned_scalar_read")
-                && asm.contains("call boom_jimage_owned_copy_to_bytes")
-        );
-        assert!(asm.contains("jmp boom_java_unsafe_memory") && !asm.contains("@ORIGINAL"));
+    fn builtin_library_binds_only_to_the_open_mapping() -> Result<()> {
         let service = library()?;
         assert!(service.contains("call boom_jimage_native_map_ready"));
         assert!(

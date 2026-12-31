@@ -7,8 +7,9 @@ use super::{
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
     batch_frames, client_bootstrap, client_graph, client_jimage as image, client_loader as loader,
+    client_memory as memory,
     client_metadata::{self, Group},
-    client_modules as modules,
+    client_modules as modules, client_nio as nio,
     client_process::{CALLBACKS, Field, java},
     client_winpaths as paths,
     original_replay::ReplaySession,
@@ -48,7 +49,7 @@ const LONG_CAS: (&str, &str) = (
     "boom_provider_atomic_long_cas_pool",
     "boom_provider_atomic_long_cas_service",
 );
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 30] = [
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 37] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
     (ATOMIC_LONG, "VMSupportsCS8", "()Z", 0x10a, 0),
     (
@@ -194,11 +195,42 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 30] = [
     ),
     (
         "jdk/internal/misc/Unsafe",
-        "copyMemory0",
-        "(Ljava/lang/Object;JLjava/lang/Object;JJ)V",
+        "allocateMemory0",
+        "(J)J",
         0x102,
         0,
     ),
+    (
+        "jdk/internal/misc/Unsafe",
+        "reallocateMemory0",
+        "(JJ)J",
+        0x102,
+        1,
+    ),
+    ("jdk/internal/misc/Unsafe", "freeMemory0", "(J)V", 0x102, 2),
+    (
+        "jdk/internal/misc/Unsafe",
+        "setMemory0",
+        "(Ljava/lang/Object;JJB)V",
+        0x102,
+        3,
+    ),
+    (
+        "jdk/internal/misc/Unsafe",
+        "copyMemory0",
+        "(Ljava/lang/Object;JLjava/lang/Object;JJ)V",
+        0x102,
+        4,
+    ),
+    (
+        "jdk/internal/misc/Unsafe",
+        "copySwapMemory0",
+        "(Ljava/lang/Object;JLjava/lang/Object;JJJ)V",
+        0x102,
+        5,
+    ),
+    (nio::OWNER, "initIDs", "()V", 0x10a, 0),
+    (nio::OWNER, "GetFileAttributesEx0", "(JJ)V", 0x10a, 0),
 ];
 const PATH: Field = Field {
     owner: FILE,
@@ -227,7 +259,7 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
-                image::BUFFER => 0x20,
+                image::BUFFER | nio::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
                 BOOT | loader::PHANTOM | paths::THROWABLE | ATOMIC_LONG => 0x21,
                 loader::LOADER | loader::REFERENCE => 0x421,
@@ -331,6 +363,7 @@ pub(super) fn build(
     methods: &[Method],
     callbacks: &[usize; CALLBACKS.len()],
     java_runtime: &crate::tools::JavaIdentity,
+    unsafe_fields: &super::batch_unsafe_fields::Summary,
 ) -> Result<Group> {
     let mut body = body(session, mirrors)?;
     body.push_str(&loader::emit(session, methods)?);
@@ -347,6 +380,9 @@ pub(super) fn build(
         .context("Missing module buffer native")?;
     writeln!(body, "CLIENT_JIMAGE_MAP_ID EQU {}", map.method)?;
     body.push_str(&image::emit(session, java_runtime, callbacks)?);
+    body.push_str(&memory::emit()?);
+    body.push_str(&nio::emit(session, unsafe_fields, callbacks[27])?);
+    let dispatcher = java(session.catalog(), nio::OWNER)?;
     // DirectByteBuffer initializes Bits, whose counters use AtomicLong.
     // Let AtomicLong.<clinit> publish the result of the actual CPU check.
     writeln!(
@@ -362,6 +398,8 @@ pub(super) fn build(
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
+            "initIDs" if m.class_id == dispatcher => nio::IDS,
+            "GetFileAttributesEx0" => nio::QUERY,
             "initIDs" => (FILE_POOL, FILE_INIT),
             "setBootLoaderUnnamedModule0" => ("boom_java_class_pool", PUBLISH),
             "registerNatives" | "retrieveDirectives" => loader::ASSERTIONS,
@@ -379,7 +417,8 @@ pub(super) fn build(
             "getNativeMap" => image::MAP,
             "findBuiltinLib" | "load" | "unload" => image::LIBRARY,
             "mapLibraryName" => image::NAME,
-            "copyMemory0" => image::COPY,
+            "allocateMemory0" | "reallocateMemory0" | "freeMemory0" | "setMemory0"
+            | "copyMemory0" | "copySwapMemory0" => memory::NATIVE,
             _ if m.class_id == mirrors.source_shape.module_type => modules::DEFINITIONS,
             _ => anyhow::bail!("Unexpected module bootstrap method"),
         };
@@ -420,6 +459,8 @@ pub(super) fn verify(
         .context("Missing BootLoader module root")?;
     for (pool, service) in [
         LONG_CAS,
+        nio::IDS,
+        nio::QUERY,
         loader::ASSERTIONS,
         loader::REFERENTS,
         paths::TRACE,
@@ -434,6 +475,8 @@ pub(super) fn verify(
     }
     modules::verify(link, defs, refs, owners, headers, ids)?;
     image::verify(defs, refs, owners, ids)?;
+    memory::verify(defs, refs)?;
+    nio::verify(defs, refs, owners, ids[27])?;
     for api in paths::IMPORTS {
         ensure!(refs.contains(*api), "Missing Windows metadata API {api}");
     }

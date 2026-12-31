@@ -114,7 +114,7 @@ pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
     }])
 }
 
-fn field_kind(descriptor: &str) -> Result<u32> {
+pub(super) fn field_kind(descriptor: &str) -> Result<u32> {
     Ok(match descriptor {
         "Z" => 1,
         "B" => 2,

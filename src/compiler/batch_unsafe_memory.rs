@@ -131,7 +131,7 @@ pub(super) fn generate(
     catalog: &Catalog,
     output: &Path,
     assemble: bool,
-    mapped_modules: bool,
+    client_memory: bool,
 ) -> Result<(Summary, BTreeSet<usize>)> {
     let methods = source_methods(catalog)?;
     let class_id = methods[0].class_id;
@@ -141,8 +141,8 @@ pub(super) fn generate(
             m.method,
             class_id,
             "boom_java_unsafe_field_pool",
-            if mapped_modules && (2..=6).contains(&m.operation) {
-                "boom_java_unsafe_jimage_memory"
+            if client_memory && super::client_memory::plain_scalar(m.operation) {
+                super::client_memory::TYPED
             } else {
                 "boom_java_unsafe_memory"
             },
@@ -215,7 +215,7 @@ pub(super) fn generate(
             reference_arrays: true,
             unaligned_plain_scalar_access: true,
             unaligned_atomic_access: false,
-            off_heap: false,
+            off_heap: client_memory,
             vm_thread_id_counter: true,
             vm_thread_id_operations: vec![6, 38, 70, 86],
             static_field_base: false,

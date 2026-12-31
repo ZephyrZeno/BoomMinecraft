@@ -295,6 +295,7 @@ impl Services {
             .chain(client_handles::SUPPORT)
             .chain(client_arrays::SUPPORT)
             .chain(client_phase2::SUPPORT)
+            .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
         {
@@ -315,6 +316,7 @@ impl Services {
         workers: Group,
         phase2: Group,
         handles: Group,
+        unsafe_fields: batch_unsafe_fields::Summary,
     ) -> Result<Self> {
         let string = &strings.source_layout;
         let catalog = session.catalog();
@@ -390,19 +392,7 @@ impl Services {
             "string-intern",
             batch_string_intern::generate(catalog, string, dir, false)?.0
         );
-        group!(
-            "unsafe-fields",
-            batch_unsafe_fields::generate(
-                catalog,
-                session.universe(),
-                types,
-                string,
-                Some(classes),
-                dir,
-                false
-            )?
-            .0
-        );
+        group!("unsafe-fields", unsafe_fields);
         group!(
             "unsafe-memory",
             batch_unsafe_memory::generate(catalog, dir, false, true)?.0
@@ -434,6 +424,7 @@ impl Services {
             .chain(client_handles::SUPPORT)
             .chain(client_arrays::SUPPORT)
             .chain(client_phase2::SUPPORT)
+            .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER])
             .collect();
@@ -508,7 +499,7 @@ impl Services {
             }
             if folder == "unsafe-memory" {
                 ensure!(
-                    refs.contains("boom_java_unsafe_jimage_memory")
+                    refs.contains(super::client_memory::TYPED)
                         && refs.contains("boom_java_unsafe_memory"),
                     "Missing typed memory routing"
                 );
@@ -667,14 +658,21 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 163);
+        assert_eq!(specs.len(), 170);
         for (owner, name, op) in [
             (super::super::client_jimage::BUFFER, "getNativeMap", 0),
             ("java/lang/System", "mapLibraryName", 0),
             (super::super::client_jimage::LIBRARIES, "findBuiltinLib", 0),
             (super::super::client_jimage::LIBRARIES, "load", 1),
             (super::super::client_jimage::LIBRARIES, "unload", 2),
-            (UNSAFE, "copyMemory0", 0),
+            (super::super::client_nio::OWNER, "initIDs", 0),
+            (super::super::client_nio::OWNER, "GetFileAttributesEx0", 0),
+            (UNSAFE, "allocateMemory0", 0),
+            (UNSAFE, "reallocateMemory0", 1),
+            (UNSAFE, "freeMemory0", 2),
+            (UNSAFE, "setMemory0", 3),
+            (UNSAFE, "copyMemory0", 4),
+            (UNSAFE, "copySwapMemory0", 5),
             ("java/util/concurrent/atomic/AtomicLong", "VMSupportsCS8", 0),
         ] {
             assert!(specs.iter().any(|s| s.group == client_phase2::GROUP

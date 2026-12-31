@@ -453,6 +453,7 @@ pub(super) fn build(
         .fields
         .extend(super::client_process::maps(session.catalog())?);
     needs.fields.extend(super::client_phase2::maps(session)?);
+    needs.fields.extend(super::client_nio::maps(session)?);
     needs.classes.extend(lookup.classes.keys().copied());
     if !lookup.hidden_methods.is_empty() {
         needs
@@ -646,6 +647,22 @@ pub(super) fn build(
         dir,
         false,
     )?;
+    // The post-initialization hook imports the Unsafe pool. Its cells start
+    // with Java defaults and are populated only by the assembly runtime.
+    let has_hook = states
+        .iter()
+        .any(|s| s.vm_post_initializer == Some("unsafe_constants"));
+    let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
+    let unsafe_fields = super::batch_unsafe_fields::generate(
+        catalog,
+        universe,
+        &types,
+        &strings.source_layout,
+        Some(&classes),
+        dir,
+        false,
+    )?
+    .0;
     let phase2 = super::client_phase2::build(
         session,
         dir,
@@ -654,18 +671,13 @@ pub(super) fn build(
         &phase2,
         &lookup.callbacks,
         &inputs.java,
+        &unsafe_fields,
     )?;
     let mirrors = assemble(
         &dir.join("class-literals"),
         mirrors.index.digest,
         mirrors.units,
     )?;
-    // The post-initialization hook imports the Unsafe pool. Its cells start
-    // with Java defaults and are populated only by the assembly runtime.
-    let has_hook = states
-        .iter()
-        .any(|s| s.vm_post_initializer == Some("unsafe_constants"));
-    let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
     let (unsafe_bootstrap, unsafe_ids) = if has_hook {
         let (b, ids) = batch_unsafe::generate(catalog, &types, &classes, dir, false)?;
         (
@@ -704,8 +716,18 @@ pub(super) fn build(
         &workers,
     )?;
     let services = client_bootstrap::Services::build(
-        session, inputs, dir, &types, &classes, &strings, reflection, process, workers, phase2,
+        session,
+        inputs,
+        dir,
+        &types,
+        &classes,
+        &strings,
+        reflection,
+        process,
+        workers,
+        phase2,
         handles,
+        unsafe_fields,
     )?;
     let types = assemble(
         &dir.join("runtime-metadata"),

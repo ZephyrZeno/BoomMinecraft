@@ -5,6 +5,8 @@ option casemap:none
 EXTERN boom_heap_create:PROC
 EXTERN boom_client_jimage_open:PROC
 EXTERN boom_client_jimage_close:PROC
+EXTERN boom_client_memory_open:PROC
+EXTERN boom_client_memory_close:PROC
 EXTERN boom_class_ensure32:PROC
 @EARLY_CLASSES@
 EXTERN boom_heap_ptr:QWORD
@@ -83,6 +85,11 @@ boom_start PROC FRAME
 
  mov DWORD PTR [receipt+8],17
  call boom_client_jimage_open
+ test eax,eax
+ jnz host_error
+ mov DWORD PTR [receipt+8],18
+ mov ecx,@HEAP@
+ call boom_client_memory_open
  test eax,eax
  jnz host_error
 @EARLY_INIT@
@@ -249,7 +256,7 @@ done:
  cmp eax,owner_tid
  jne foreign_stop
  test DWORD PTR [receipt+40],1
- jz close_module_image
+ jz close_native_memory
  ; A terminal tail jump bypasses ordinary Java epilogues. After copying
  ; the diagnostic stack, release each owner frame through the TLS API.
  ; Signal unbinding refuses a live trace, even after the worker has left.
@@ -328,12 +335,23 @@ detach_owner:
  test eax,eax
  jnz detach_error
  or DWORD PTR [receipt+40],8
+close_native_memory:
+ ; Both owners must close even when one reports an outstanding lease.
+ call boom_client_memory_close
+ test eax,eax
+ jz close_module_image
+ mov DWORD PTR [receipt+44],8
 close_module_image:
  lea rcx,frames
  call boom_client_jimage_close
  test eax,eax
  jz submit
+ cmp DWORD PTR [receipt+44],8
+ je both_owners_failed
  mov DWORD PTR [receipt+44],7
+ jmp submit
+both_owners_failed:
+ mov DWORD PTR [receipt+44],9
  jmp submit
 worker_error:
  mov DWORD PTR [receipt+44],6

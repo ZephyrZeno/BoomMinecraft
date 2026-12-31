@@ -70,7 +70,7 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // Slots 20..24 are exception constructors for Module natives. Slot 24
 // constructs java.lang.reflect.Method from declared method metadata.
 // Slots 25 and 26 construct a module image buffer and a linkage error.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 27] = [
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 28] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -173,6 +173,7 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 27] = [
         "(Ljava/lang/String;)V",
         1,
     ),
+    (super::client_nio::ERROR, "<init>", "(I)V", 0),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
