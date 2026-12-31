@@ -86,27 +86,24 @@ pub(super) fn data_map(c: &Catalog) -> Result<usize> {
         + slot)
 }
 
-// A direct form is a forwarding adapter. In particular invokeStaticInit
-// must run the JDK initialization barrier before exposing the MemberName.
-// Keep the bytecode intact and prove the forwarding contract before a
-// runtime request can become an input to the next automatic build.
-fn direct_form(class: &ClassFile) -> Result<()> {
+// Prove the Java forwarding sequence without replacing it. Static init
+// needs its JDK barrier, while a delegate must dispatch getTarget virtually.
+fn forwarding_form(class: &ClassFile) -> Result<()> {
     use super::symbolic::{Instruction, MethodType, Operand, decode_stream};
     const MEMBER: &str = "java/lang/invoke/MemberName";
+    const DELEGATING: &str = "java/lang/invoke/DelegatingMethodHandle";
+    const HANDLE: &str = "java/lang/invoke/MethodHandle";
     let method = &class.methods[0];
-    let (link, instance) = match method.name.as_str() {
-        "invokeStatic" | "invokeStaticInit" => ("linkToStatic", false),
-        "invokeSpecial" => ("linkToSpecial", true),
-        "invokeVirtual" => ("linkToVirtual", true),
-        "invokeInterface" => ("linkToInterface", true),
-        _ => anyhow::bail!("Unknown direct LambdaForm"),
+    let delegate = class.name == "java/lang/invoke/LambdaForm$MH";
+    let (link, instance) = match (delegate, method.name.as_str()) {
+        (true, "delegate") => ("invokeBasic", false),
+        (false, "invokeStatic" | "invokeStaticInit") => ("linkToStatic", false),
+        (false, "invokeSpecial") => ("linkToSpecial", true),
+        (false, "invokeVirtual") => ("linkToVirtual", true),
+        (false, "invokeInterface") => ("linkToInterface", true),
+        _ => anyhow::bail!("Unknown forwarding LambdaForm"),
     };
-    let getter = if method.name == "invokeStaticInit" {
-        "internalMemberNameEnsureInit"
-    } else {
-        "internalMemberName"
-    };
-    let code = method.code.as_ref().context("No direct form code")?;
+    let code = method.code.as_ref().context("No forwarding form code")?;
     let sig = MethodType::parse(&method.descriptor)?;
     let object = JavaType::Object("java/lang/Object".into());
     let slots = sig.parameter_slots();
@@ -116,12 +113,39 @@ fn direct_form(class: &ClassFile) -> Result<()> {
             && usize::from(code.max_locals) > slots
             && usize::from(code.max_stack) >= slots.max(sig.result.slots())
             && code.handlers.is_empty(),
-        "Invalid direct form signature or frame"
+        "Invalid forwarding form signature or frame"
     );
     let instructions = decode_stream(&code.bytes)?;
-    let [handle, get, save, args @ .., load, cast, call, ret] = instructions.as_slice() else {
-        anyhow::bail!("Incomplete direct form")
+    let (handle, get, save, load, cast, args, call, ret) = if delegate {
+        let [
+            handle,
+            receiver,
+            get,
+            save,
+            load,
+            cast,
+            args @ ..,
+            call,
+            ret,
+        ] = instructions.as_slice()
+        else {
+            anyhow::bail!("Incomplete delegate form")
+        };
+        ensure!(
+            receiver.opcode == 0xc0
+                && class.constant_class(receiver.constant().context("Missing receiver cast")?)?
+                    == DELEGATING,
+            "Different delegate receiver"
+        );
+        (handle, get, save, load, cast, args, call, ret)
+    } else {
+        let [handle, get, save, args @ .., load, cast, call, ret] = instructions.as_slice() else {
+            anyhow::bail!("Incomplete direct form")
+        };
+        (handle, get, save, load, cast, args, call, ret)
     };
+    let invocation = if delegate { 0xb6 } else { 0xb8 };
+    let target_type = if delegate { HANDLE } else { MEMBER };
     // Short, indexed and wide encodings must all address the same locals.
     let local = |op: &Instruction, base: u8, short: u8, index: usize| {
         let opcode = op.effective_opcode();
@@ -130,22 +154,35 @@ fn direct_form(class: &ClassFile) -> Result<()> {
     };
     ensure!(
         local(handle, 0x19, 0x2a, 0)
-            && get.opcode == 0xb8
+            && get.opcode == invocation
             && local(save, 0x3a, 0x4b, slots)
             && args.len() + 1 == sig.parameters.len()
             && local(load, 0x19, 0x2a, slots)
             && cast.opcode == 0xc0
-            && class.constant_class(cast.constant().context("Missing direct cast")?)? == MEMBER
-            && call.opcode == 0xb8,
-        "Invalid direct form forwarding sequence"
+            && class.constant_class(cast.constant().context("Missing target cast")?)?
+                == target_type
+            && call.opcode == invocation,
+        "Invalid LambdaForm forwarding sequence"
     );
     let (owner, name, desc) =
-        class.method_reference(get.constant().context("No member lookup")?)?;
+        class.method_reference(get.constant().context("No target lookup")?)?;
+    let expected = if delegate {
+        (DELEGATING, "getTarget", "()Ljava/lang/invoke/MethodHandle;")
+    } else {
+        let getter = if method.name == "invokeStaticInit" {
+            "internalMemberNameEnsureInit"
+        } else {
+            "internalMemberName"
+        };
+        (
+            "java/lang/invoke/DirectMethodHandle",
+            getter,
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        )
+    };
     ensure!(
-        owner == "java/lang/invoke/DirectMethodHandle"
-            && name == getter
-            && desc == "(Ljava/lang/Object;)Ljava/lang/Object;",
-        "Different direct form initialization protocol"
+        (owner.as_str(), name.as_str(), desc.as_str()) == expected,
+        "Different form target lookup"
     );
     // JDK basic signatures reduce subword primitives to int and any
     // reference to Object. Long and double consume two local slots.
@@ -157,7 +194,7 @@ fn direct_form(class: &ClassFile) -> Result<()> {
             JavaType::Double => 3,
             v if *v == object => 4,
             JavaType::Void => 5,
-            _ => anyhow::bail!("Non-basic direct form type"),
+            _ => anyhow::bail!("Non-basic forwarding type"),
         })
     };
     let mut index = 1;
@@ -165,21 +202,26 @@ fn direct_form(class: &ClassFile) -> Result<()> {
         let k = kind(ty)?;
         ensure!(
             local(op, 0x15 + k, 0x1a + 4 * k, index),
-            "Wrong direct form argument at local {index}"
+            "Wrong forwarding argument at local {index}"
         );
         index += ty.slots();
     }
     let (owner, name, desc) =
-        class.method_reference(call.constant().context("No direct linker")?)?;
+        class.method_reference(call.constant().context("No forwarding call")?)?;
     let mut forwarded = MethodType::parse(&desc)?;
+    if !delegate {
+        ensure!(
+            forwarded.parameters.pop() == Some(JavaType::Object(MEMBER.into())),
+            "Missing direct MemberName"
+        );
+    }
     ensure!(
-        owner == "java/lang/invoke/MethodHandle"
+        owner == HANDLE
             && name == link
-            && forwarded.parameters.pop() == Some(JavaType::Object(MEMBER.into()))
             && forwarded.parameters == sig.parameters[1..]
             && forwarded.result == sig.result
             && ret.opcode == 0xac + kind(&sig.result)?,
-        "Different direct form linker or result"
+        "Different forwarding call or result"
     );
     Ok(())
 }
@@ -222,10 +264,8 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
             && init.access == 8,
         "Unsupported LambdaForm members"
     );
-    if class.name == "java/lang/invoke/LambdaForm$DMH" {
-        direct_form(&class)?;
-    } else {
-        ensure!(m.name == "invoke", "Different LambdaForm entry");
+    if class.name != "java/lang/invoke/LambdaForm$MH" || m.name != "invoke" {
+        forwarding_form(&class)?;
     }
     let init_code = init.code.as_ref().context("No LambdaForm initializer")?;
     ensure!(
@@ -740,13 +780,21 @@ pub(super) mod tests {
     }
 
     // The synthetic form forwards (long, double, Object) and returns int.
-    // The stored MemberName must follow both category-two local variables.
-    fn direct_fixture(name: &str, getter: &str, linker: &str, sig: &str, body: &[u8]) -> Vec<u8> {
+    // The temporary target must follow both category-two local variables.
+    fn forwarding_fixture(
+        name: &str,
+        getter: &str,
+        linker: &str,
+        sig: &str,
+        body: &[u8],
+    ) -> Vec<u8> {
         let mut bytes = fixture();
+        let delegate = name == "delegate";
         let mut pos = 10;
         for id in 1..=13 {
             let n = u16::from_be_bytes([bytes[pos + 1], bytes[pos + 2]]) as usize;
             let text = match id {
+                1 if delegate => "java/lang/invoke/LambdaForm$MH",
                 1 => "java/lang/invoke/LambdaForm$DMH",
                 9 => name,
                 10 => "(Ljava/lang/Object;JDLjava/lang/Object;)I",
@@ -768,10 +816,22 @@ pub(super) mod tests {
         pos += 4 * 3 + 4 * 5 + 3;
         let mut extra = Vec::new();
         for text in [
-            "java/lang/invoke/DirectMethodHandle",
+            if delegate {
+                "java/lang/invoke/DelegatingMethodHandle"
+            } else {
+                "java/lang/invoke/DirectMethodHandle"
+            },
             getter,
-            "(Ljava/lang/Object;)Ljava/lang/Object;",
-            "java/lang/invoke/MemberName",
+            if delegate {
+                "()Ljava/lang/invoke/MethodHandle;"
+            } else {
+                "(Ljava/lang/Object;)Ljava/lang/Object;"
+            },
+            if delegate {
+                "java/lang/invoke/MethodHandle"
+            } else {
+                "java/lang/invoke/MemberName"
+            },
             "java/lang/invoke/MethodHandle",
             linker,
             sig,
@@ -808,7 +868,7 @@ pub(super) mod tests {
             ("invokeStaticInit", "internalMemberNameEnsureInit"),
             ("invokeStatic", "internalMemberName"),
         ] {
-            let body = direct_fixture(name, getter, "linkToStatic", LINK, FORWARD);
+            let body = forwarding_fixture(name, getter, "linkToStatic", LINK, FORWARD);
             let mut c = parse(&body)?;
             c.rebind_hidden_self(&alias(1))?;
             assert_eq!(c.methods[0].code.as_ref().unwrap().bytes, FORWARD);
@@ -819,11 +879,90 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn delegate_form_forwards_virtual_target_and_wide_arguments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = Sources::read(dir.path(), &"d".repeat(64))?;
+        // getTarget() supplies the receiver of invokeBasic. Its local must
+        // follow both two-slot arguments and the final reference.
+        let body = [
+            0x2a, 0xc0, 0, 30, 0xb6, 0, 34, 0x3a, 6, 0x19, 6, 0xc0, 0, 31, 0x1f, 0x29, 0x19, 5,
+            0xb6, 0, 36, 0xac,
+        ];
+        let form = |ops: &[u8]| {
+            forwarding_fixture(
+                "delegate",
+                "getTarget",
+                "invokeBasic",
+                "(JDLjava/lang/Object;)I",
+                ops,
+            )
+        };
+        let mut bad = vec![
+            forwarding_fixture(
+                "delegate",
+                "other",
+                "invokeBasic",
+                "(JDLjava/lang/Object;)I",
+                &body,
+            ),
+            forwarding_fixture(
+                "delegate",
+                "getTarget",
+                "invokeExact",
+                "(JDLjava/lang/Object;)I",
+                &body,
+            ),
+            forwarding_fixture(
+                "delegate",
+                "getTarget",
+                "invokeBasic",
+                "(DJLjava/lang/Object;)I",
+                &body,
+            ),
+            forwarding_fixture(
+                "delegate",
+                "getTarget",
+                "invokeBasic",
+                "(JDLjava/lang/Object;)J",
+                &body,
+            ),
+        ];
+        for (offset, value) in [
+            (0, 0x2b),
+            (3, 31),
+            (4, 0xb8),
+            (8, 5),
+            (10, 5),
+            (13, 30),
+            (14, 0x1e),
+            (15, 0x25),
+            (17, 4),
+            (18, 0xb8),
+            (21, 0xb0),
+        ] {
+            let mut ops = body;
+            ops[offset] = value;
+            bad.push(form(&ops));
+        }
+        for bytes in bad {
+            ClassFile::parse(&bytes)?;
+            assert!(!observe(&trailer(0, 0, &bytes), &Plan::default(), &s, true)?.queued);
+        }
+        assert!(!s.directory.exists());
+        let bytes = form(&body);
+        let mut class = parse(&bytes)?;
+        class.rebind_hidden_self(&alias(1))?;
+        assert_eq!(class.methods[0].code.as_ref().unwrap().bytes, body);
+        assert!(observe(&trailer(0, 0, &bytes), &Plan::default(), &s, true)?.queued);
+        Ok(())
+    }
+
+    #[test]
     fn malformed_direct_forms_never_request_recompilation() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let s = Sources::read(dir.path(), &"c".repeat(64))?;
         let class = |getter, link, sig, body: &[u8]| {
-            direct_fixture("invokeStaticInit", getter, link, sig, body)
+            forwarding_fixture("invokeStaticInit", getter, link, sig, body)
         };
         let getter = "internalMemberNameEnsureInit";
         let mut bad = vec![

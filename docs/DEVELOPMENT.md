@@ -258,6 +258,8 @@ JDK 21 会在运行中为方法句柄生成新的类。当前支持 `InvokerByte
 
 对于直接方法句柄，[编译器](../src/compiler/client_hidden.rs)检查取得 `MemberName` 的方法、保存位置、实参加载顺序、类型转换、链接目标和返回指令。`long` 和 `double` 各占两个局部变量槽。`invokeStaticInit` 必须先调用 JDK 的 `internalMemberNameEnsureInit`，普通 `invokeStatic` 则使用 `internalMemberName`。校验通过后，原始方法体和类初始化方法一起进入自研汇编后端。
 
+对于 `LambdaForm$MH.delegate`，编译器检查接收者是否转换为 `DelegatingMethodHandle`，并通过虚调用 `getTarget()` 取得目标。保存和重新加载目标必须使用同一个局部变量。原始参数的次序、槽位和返回类型必须与 `MethodHandle.invokeBasic` 的签名一致。
+
 **验证范围**　无账号的 `Main.main` 在解析参数时停止，尚未请求隐藏类。下述测试分别提前执行了特定的类初始化或调用入口。本次验证的映像含 20 份隐藏类，共 40 个方法体。
 
 - 类型分支测试最初能初始化 8 份隐藏类。`SwitchBootstraps.<clinit>` 在偏移 294 先用到了 1,049 字节的 `LambdaForm$DMH.invokeStatic`，随后请求了 1,063 字节的 `invokeStaticInit`。[隔离检查](#隔离检查两个类初始化方法)在 `play` 流程内保存了后者，内容与两次独立捕获逐字节一致。打包版下次启动自动编译了它。隔离进程成功初始化全部 9 份所需的隐藏类，`SwitchBootstraps` 首次初始化完成，退出码为 91。
@@ -286,7 +288,9 @@ JDK 21 会在运行中为方法句柄生成新的类。当前支持 `InvokerByte
 
 接入该原生方法后，打包版的 `LogUtils` 初始化和三次独立的 `ezz` 初始化都请求了同一份 934 字节的 `LambdaForm$DMH.invokeStatic`。启动流程已依次编译这份定义、939 字节的 `invokeStatic` 和 979 字节的 `invokeSpecial`。最后一份提供了新的目标，原有的 `invokeBasic` 调用点 `boom_batch_call_5058_370_182` 已能链接。
 
-后续 `LogUtils` 与 `ezz` 隔离运行均请求了 863 字节的 `LambdaForm$MH.delegate`，内容摘要一致。该入口仍未通过隐藏类接收检查，日志初始化尚未完成。
+后续 `LogUtils` 与 `ezz` 隔离运行均请求了同一份 863 字节的 `LambdaForm$MH.delegate`。独立重放这份请求后，编译器接收了第 21 份定义，为 `delegate` 和 `<clinit>` 生成了 x64 目标代码。测试按每个隐藏类一包的方式先汇编 20 个包，再追加新类。重试复用了原来的 20 个包，91,658 个已有数组类型的编号和基本类型的起始编号保持不变。
+
+这项测试只处理隐藏类。上方的客户端统计仍取自含 20 份定义的映像。第 21 份尚未随客户端映像执行，日志初始化尚未完成。
 
 两次 `LogUtils` 隔离检查均启动 3 个工作线程，记录到一次 `Unsafe.park` 等待。3 个线程均处理了停止请求并完成回收。同期的 `SwitchBootstraps` 检查各启动并回收 2 个工作线程。
 
