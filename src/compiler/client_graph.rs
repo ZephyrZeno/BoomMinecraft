@@ -201,7 +201,7 @@ impl LinkInputs {
     // initialization enabled. Keep its state and public default constructor
     // only after the ordinary graph has reached a fixed point. A later wave
     // may use more literals, so intersect with actual COFF imports each time.
-    fn extend_literals<'a>(
+    fn extend_reflection<'a>(
         &mut self,
         lookup: &client_lookup::Roots,
         literals: impl Iterator<Item = (&'a str, usize)>,
@@ -225,6 +225,19 @@ impl LinkInputs {
             }
         }
         needed.retain(|id| seen.insert(*id));
+        if needed.is_empty() {
+            // Java reads the plugin cache as data and discovers these classes
+            // by name. Keep their initializers lazy, as for Class literals.
+            for (&owner, &ctor) in &lookup.providers.log4j.constructors {
+                if self.reflective.insert(owner) {
+                    needed.insert(ctor);
+                    if classes.insert(owner) {
+                        needed.extend(init(owner)?);
+                    }
+                }
+            }
+            needed.retain(|id| seen.insert(*id));
+        }
         Ok(())
     }
     pub(super) fn native_methods(&self) -> Result<Ids> {
@@ -821,7 +834,7 @@ pub(super) fn build(
             // walk stable, then follow all edges of the startup phases.
             add_vm_roots(&mut needed, &mut seen, phases);
             lookup.extend(&mut needed, &mut seen);
-            state.extend_literals(
+            state.extend_reflection(
                 lookup,
                 sites.literal_targets(),
                 &mut needed,
@@ -1048,7 +1061,7 @@ pub(super) fn verify(
             needed = expand_methods(expansion, &mut seen, &mut classes, lookup)?;
             add_vm_roots(&mut needed, &mut seen, phases);
             expected_lookup.extend(&mut needed, &mut seen);
-            state.extend_literals(
+            state.extend_reflection(
                 expected_lookup,
                 literals.iter().map(|(s, &id)| (s.as_str(), id)),
                 &mut needed,
@@ -1150,7 +1163,7 @@ mod tests {
         let mut classes = Ids::from([10]);
         let mut needed = Ids::from([1]);
         let mut expand = |link: &mut LinkInputs, needed: &mut Ids| {
-            link.extend_literals(
+            link.extend_reflection(
                 &roots,
                 sites.into_iter(),
                 needed,
@@ -1176,6 +1189,36 @@ mod tests {
         expand(&mut link, &mut needed)?;
         assert!(needed.is_empty());
         assert_eq!(link.reflective, Ids::from([9, 10]));
+        Ok(())
+    }
+
+    #[test]
+    fn plugin_roots_follow_literals_and_share_the_same_class_state() -> Result<()> {
+        let mut roots = client_lookup::Roots::default();
+        roots.providers.literal_constructors.insert(7, 70);
+        roots.providers.log4j.constructors = BTreeMap::from([(7, 70), (8, 80), (9, 90)]);
+        let mut link = LinkInputs::default();
+        link.imports.insert("lit".into());
+        let mut seen = Ids::new();
+        let mut classes = Ids::from([9]);
+        let mut inits = vec![];
+        for expected in [Ids::from([70, 71]), Ids::from([80, 81, 90]), Ids::new()] {
+            let mut needed = Ids::new();
+            link.extend_reflection(
+                &roots,
+                [("lit", 7)].into_iter(),
+                &mut needed,
+                &mut seen,
+                &mut classes,
+                |id| {
+                    inits.push(id);
+                    Ok(Ids::from([id * 10 + 1]))
+                },
+            )?;
+            assert_eq!(needed, expected);
+        }
+        assert_eq!(inits, [7, 8]);
+        assert_eq!(link.reflective, Ids::from([7, 8, 9]));
         Ok(())
     }
 

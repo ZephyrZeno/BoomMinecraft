@@ -456,7 +456,7 @@ pub(crate) fn prepare(
         // The retry may extend only the hidden-class suffix. Pin everything
         // else separately, including the compiler, assembler and IR index.
         let base = files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v47",
+            "client-entry-graph-v48",
             super::client_jimage::modules(&input.java)?,
             &root,
             entry,

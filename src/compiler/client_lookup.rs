@@ -458,6 +458,14 @@ impl Roots {
             );
             Ok(())
         })?;
+        for (owner, id) in &self.providers.log4j.constructors {
+            ensure!(
+                link.reflective.contains(owner)
+                    && link.defines(&format!("boom_m{id}"))
+                    && link.defines(&format!("boom_m{id}_body")),
+                "Missing registered Log4j lookup constructor {id}"
+            );
+        }
         for id in &self.certificate_extensions {
             ensure!(
                 link.defines(&format!("boom_m{id}")) && link.defines(&format!("boom_m{id}_body")),

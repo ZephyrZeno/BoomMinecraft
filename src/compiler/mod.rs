@@ -53,6 +53,7 @@ mod client_invoke;
 mod client_jimage;
 mod client_lambdas;
 mod client_loader;
+mod client_log4j;
 mod client_lookup;
 mod client_memory;
 mod client_metadata;

@@ -1,7 +1,10 @@
 //! Reflective entry points selected from the locked client class path.
 //! The JDK still reads the service files and performs discovery and access
 //! checks at run time. This scan only retains code that has no ordinary edge.
-use super::batch_catalog::{Header, MethodHeader};
+use super::{
+    batch_catalog::{Header, MethodHeader},
+    client_log4j,
+};
 use crate::lock::InputLock;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -32,9 +35,10 @@ pub(super) struct Providers {
     // Candidate IDs only. A literal import is required to make a non-service
     // constructor a graph root. This list does not register any new services.
     pub literal_constructors: BTreeMap<usize, usize>,
+    pub log4j: client_log4j::Lookups,
 }
 
-fn binary(name: &str) -> bool {
+pub(super) fn binary(name: &str) -> bool {
     !name.is_empty()
         && name.split('.').all(|p| {
             !p.is_empty()
@@ -78,6 +82,7 @@ struct Candidate {
     parents: Vec<String>,
     ctor: usize,
     init: Option<usize>,
+    lookup: bool,
 }
 
 fn constructor(access: u16, methods: &[MethodHeader]) -> Option<usize> {
@@ -105,6 +110,15 @@ impl Scan {
             for i in 0..z.len() {
                 let member = z.by_index_raw(i)?;
                 signed |= super::client_domains::signature_entry(&member.name()?);
+                if entry.id == client_log4j::SOURCE && member.name()? == client_log4j::RESOURCE {
+                    ensure!(
+                        scan.result.log4j.digest.is_none(),
+                        "Duplicate Log4j registry"
+                    );
+                    drop(member);
+                    scan.result.log4j = client_log4j::Lookups::read(z.by_index(i)?)?;
+                    continue;
+                }
                 let Some(service) = member
                     .name()?
                     .strip_prefix(PREFIX)
@@ -142,6 +156,7 @@ impl Scan {
                 .cloned()
                 .collect(),
             ctor,
+            lookup: self.result.log4j.declared(&h.name, &h.origin),
             init: h
                 .methods
                 .iter()
@@ -163,6 +178,9 @@ impl Scan {
         for (name, c) in self.candidates {
             if c.parents.iter().any(|p| !self.visible.contains(p)) {
                 continue;
+            }
+            if c.lookup {
+                self.result.log4j.constructors.insert(c.id, c.ctor);
             }
             if self.result.unavailable.remove(&name) {
                 self.result.classes.insert(c.id, c.sha);
@@ -232,6 +250,7 @@ mod tests {
                     sha: String::new(),
                     parents: vec![format!("S{idx}")],
                     ctor: 2 * idx,
+                    lookup: idx >= 2,
                     init: Some(2 * idx + 1),
                 },
             );
@@ -239,6 +258,7 @@ mod tests {
         scan.visible.extend(["S1".into(), "S3".into()]);
         let p = scan.finish();
         assert_eq!(p.literal_constructors, BTreeMap::from([(3, 6)]));
+        assert_eq!(p.log4j.constructors, BTreeMap::from([(3, 6)]));
         assert_eq!(p.classes.keys().copied().collect::<Vec<_>>(), [1]);
         assert_eq!(p.methods, BTreeSet::from([2, 3]));
         assert_eq!(p.unavailable, BTreeSet::from(["A".into()]));
