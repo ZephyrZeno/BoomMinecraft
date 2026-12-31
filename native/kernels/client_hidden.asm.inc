@@ -1,15 +1,18 @@
-; ClassLoader.defineClass0 for bootstrap JDK LambdaForms. A candidate is
+; ClassLoader.defineClass0 for LambdaForms and caller-bound invokers. A candidate is
 ; private until this call supplies the matching bytes and real class data.
 @HF_IMPORTS@
 .const
 ALIGN 8
 hf_route LABEL DWORD
 @HF_ROUTE@
+hf_bind_route LABEL DWORD
+@HF_BIND_ROUTE@
 hf_table LABEL BYTE
 @HF_TABLE@
 @HF_BYTES@
 hf_dmh BYTE "java/lang/invoke/LambdaForm$DMH"
 hf_mh BYTE "java/lang/invoke/LambdaForm$MH"
+hf_suffix BYTE "@HF_SUFFIX@"
 .code
 
 ; RDX = oop, R8D = expected nominal ID, RBX = current Context32.
@@ -40,6 +43,31 @@ hf_typed_exit:
  add rsp,56
  ret
 hf_typed ENDP
+
+; RDX = compact String oop. Return only a validated byte[] with coder 0.
+hf_compact PROC PRIVATE FRAME
+ sub rsp,40
+ .allocstack 40
+ .endprolog
+ mov r8d,@HF_STRING@
+ call hf_typed
+ test rax,rax
+ jz hf_compact_bad
+ cmp BYTE PTR [rax+@HF_CODER@],0
+ jne hf_compact_bad
+ mov rdx,QWORD PTR [rax+@HF_VALUE@]
+ mov r8d,@HF_BYTES_ID@
+ call hf_typed
+ test rax,rax
+ jz hf_compact_bad
+ cmp QWORD PTR [rax-8],264
+ je hf_compact_exit
+hf_compact_bad:
+ xor eax,eax
+hf_compact_exit:
+ add rsp,40
+ ret
+hf_compact ENDP
 
 hf_define PROC PRIVATE FRAME
  push rbx
@@ -80,11 +108,19 @@ hf_define PROC PRIVATE FRAME
  mov rax,QWORD PTR [rbx+4]
  mov QWORD PTR [rsp+32],rax
 
- ; Only the original four-method route may request a compilation.
+ ; The flags select one exact four-method JDK route, never a union of frames.
  lea rcx,boom_trace_pool
  mov rdx,rbx
  call boom_trace_head
+ cmp DWORD PTR [rsi+56],1
+ jne hf_stop_here
  lea r10,hf_route
+ cmp DWORD PTR [rsi+64],10
+ je hf_route_ready
+ cmp DWORD PTR [rsi+64],3
+ jne hf_stop_here
+ lea r10,hf_bind_route
+hf_route_ready:
  mov r11d,4
 hf_caller:
  test rax,rax
@@ -107,20 +143,21 @@ hf_caller:
  dec r11d
  jnz hf_caller
 
- ; Null bootstrap loader and protection domain, initialize, hidden + VM annotations.
- cmp QWORD PTR [rsi],0
- jne hf_stop_here
- cmp QWORD PTR [rsi+48],0
- jne hf_stop_here
- cmp DWORD PTR [rsi+56],1
- jne hf_stop_here
- cmp DWORD PTR [rsi+64],10
- jne hf_stop_here
  mov rcx,rbx
  lea rdx,boom_java_class_pool
  mov r8,QWORD PTR [rsi+8]
  call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne hf_stop_here
+ mov DWORD PTR [rsp+40],eax
+ cmp DWORD PTR [rsi+64],3
+ je hf_bind
+ ; Null bootstrap loader and protection domain, hidden + VM annotations.
  cmp eax,@HF_HOST@
+ jne hf_stop_here
+ cmp QWORD PTR [rsi],0
+ jne hf_stop_here
+ cmp QWORD PTR [rsi+48],0
  jne hf_stop_here
  mov rdx,QWORD PTR [rsi+72]
  mov r8d,@HF_HOST@
@@ -128,19 +165,9 @@ hf_caller:
  test rax,rax
  jz hf_stop_here
  mov rdx,QWORD PTR [rsi+16]
- mov r8d,@HF_STRING@
- call hf_typed
+ call hf_compact
  test rax,rax
  jz hf_stop_here
- cmp BYTE PTR [rax+@HF_CODER@],0
- jne hf_stop_here
- mov rdx,QWORD PTR [rax+@HF_VALUE@]
- mov r8d,@HF_BYTES_ID@
- call hf_typed
- test rax,rax
- jz hf_stop_here
- cmp QWORD PTR [rax-8],264
- jne hf_stop_here
  mov r14,rax
  mov r8,QWORD PTR [rax-16]
  lea rdx,hf_mh
@@ -158,7 +185,93 @@ hf_name_byte:
  inc ecx
  cmp ecx,r8d
  jb hf_name_byte
+ jmp hf_classfile
 
+hf_bind:
+ ; BindCaller supplies its lookup Class as ClassData. Check the application
+ ; loader, registered module and original source-bound protection domain.
+ mov rdi,QWORD PTR [rsi+8]
+ cmp rdi,QWORD PTR [rsi+72]
+ jne hf_stop_here
+ lea r10,boom_java_class_pool
+ cmp DWORD PTR [r10+84],@HF_APP_LOADER@
+ jbe hf_stop_here
+ mov rdx,QWORD PTR [r10+56]
+ mov rcx,QWORD PTR [rdx+@HF_APP_LOADER@*8]
+ test rcx,rcx
+ jz hf_stop_here
+ cmp QWORD PTR [rsi],rcx
+ jne hf_stop_here
+ mov edx,DWORD PTR [r10+96]
+ cmp QWORD PTR [rdi+rdx],rcx
+ jne hf_stop_here
+ imul rax,rax,48
+ add rax,QWORD PTR [r10+24]
+ cmp DWORD PTR [rax+16],@HF_APP_LOADER@
+ jne hf_stop_here
+ mov ecx,DWORD PTR [rax+20]
+ cmp ecx,DWORD PTR [r10+88]
+ jae hf_stop_here
+ mov rdx,QWORD PTR [r10+64]
+ mov rcx,QWORD PTR [rdx+rcx*8]
+ test rcx,rcx
+ jz hf_stop_here
+ mov edx,DWORD PTR [r10+100]
+ cmp QWORD PTR [rdi+rdx],rcx
+ jne hf_stop_here
+ lea rcx,boom_provider_access_pool
+ mov edx,DWORD PTR [rsp+40]
+ mov r8,QWORD PTR [rsi+48]
+ mov r9d,-1
+ call boom_client_injected_domain
+ test eax,eax
+ jz hf_stop_here
+
+ ; BindCaller has already run Class.getName. Verify every byte of the
+ ; internal name and suffix here, and the compiler's immutable name on use.
+ mov rdx,QWORD PTR [rsi+16]
+ call hf_compact
+ test rax,rax
+ jz hf_stop_here
+ mov r14,rax
+ mov rdx,QWORD PTR [rdi+@HF_CLASS_NAME@]
+ call hf_compact
+ test rax,rax
+ jz hf_stop_here
+ mov r8,QWORD PTR [rax-16]
+ test r8,r8
+ jz hf_stop_here
+ cmp r8,65535-@HF_SUFFIX_LENGTH@
+ ja hf_stop_here
+ lea rdx,[r8+@HF_SUFFIX_LENGTH@]
+ cmp rdx,QWORD PTR [r14-16]
+ jne hf_stop_here
+ xor ecx,ecx
+hf_host_byte:
+ mov dl,BYTE PTR [rax+rcx]
+ test dl,dl
+ jle hf_stop_here
+ cmp dl,46
+ jne hf_host_letter
+ mov dl,47
+hf_host_letter:
+ cmp dl,BYTE PTR [r14+rcx]
+ jne hf_stop_here
+ inc ecx
+ cmp ecx,r8d
+ jb hf_host_byte
+ lea rax,hf_suffix
+ lea rdx,[r14+r8]
+ xor ecx,ecx
+hf_suffix_byte:
+ mov r10b,BYTE PTR [rax+rcx]
+ cmp BYTE PTR [rdx+rcx],r10b
+ jne hf_stop_here
+ inc ecx
+ cmp ecx,@HF_SUFFIX_LENGTH@
+ jb hf_suffix_byte
+
+hf_classfile:
  mov rdx,QWORD PTR [rsi+24]
  mov r8d,@HF_BYTES_ID@
  call hf_typed
@@ -185,6 +298,9 @@ IF @HF_COUNT@ GT 0
  lea r15,hf_table
  mov edi,@HF_COUNT@
 hf_find:
+ mov eax,DWORD PTR [rsp+40]
+ cmp eax,DWORD PTR [r15+48]
+ jne hf_next
  mov eax,DWORD PTR [r15+44]
  test DWORD PTR [hf_report+8],eax
  jnz hf_next
@@ -213,13 +329,22 @@ hf_compare_name:
  jb hf_compare_name
  jmp hf_claim
 hf_next:
- add r15,48
+ add r15,56
  dec edi
  jnz hf_find
 ENDIF
  ; No free specialization. Send only the bounded classfile to the
  ; launcher after terminating this diagnostic through its normal path.
  lea rdx,hf_capture
+ cmp DWORD PTR [rsi+64],3
+ jne hf_copy_start
+ cmp r13d,65535-8
+ ja hf_stop_here
+ mov DWORD PTR [rdx],0444E4942h ; BIND
+ mov eax,DWORD PTR [rsp+40]
+ mov DWORD PTR [rdx+4],eax
+ add rdx,8
+hf_copy_start:
  xor ecx,ecx
 hf_copy:
  mov al,BYTE PTR [r12+rcx]
@@ -227,6 +352,10 @@ hf_copy:
  inc ecx
  cmp ecx,r13d
  jb hf_copy
+ cmp DWORD PTR [rsi+64],3
+ jne hf_report_size
+ add r13d,8
+hf_report_size:
  mov DWORD PTR [hf_report+4],r13d
  jmp hf_stop_here
 
@@ -252,8 +381,17 @@ hf_claim:
  cmp DWORD PTR [rcx+8],0
  jne hf_failed
  mov rcx,QWORD PTR [r15+24]
+ cmp DWORD PTR [rsi+64],3
+ je hf_no_static
+ test rcx,rcx
+ jz hf_failed
  cmp QWORD PTR [rcx],0
  jne hf_failed
+ jmp hf_load_mirror
+hf_no_static:
+ test rcx,rcx
+ jnz hf_failed
+hf_load_mirror:
  mov rcx,rbx
  lea rdx,boom_java_class_pool
  mov r8d,DWORD PTR [r15+40]
@@ -268,6 +406,30 @@ hf_claim:
  jz hf_failed
  cmp QWORD PTR [rax],0
  jne hf_failed
+ cmp DWORD PTR [rsi+64],3
+ jne hf_install
+ ; The loaded mirror must share both the lookup loader and Module. Publish
+ ; the existing domain under the same lock used by access stack walks.
+ mov r12,rax
+ lea r10,boom_java_class_pool
+ mov rcx,QWORD PTR [rsi+8]
+ mov edx,DWORD PTR [r10+96]
+ mov r8,QWORD PTR [rcx+rdx]
+ cmp QWORD PTR [rdi+rdx],r8
+ jne hf_failed
+ mov edx,DWORD PTR [r10+100]
+ mov r8,QWORD PTR [rcx+rdx]
+ cmp QWORD PTR [rdi+rdx],r8
+ jne hf_failed
+ lea rcx,boom_provider_access_pool
+ mov edx,DWORD PTR [rsp+40]
+ mov r8,QWORD PTR [rsi+48]
+ mov r9d,DWORD PTR [r15+40]
+ call boom_client_injected_domain
+ test eax,eax
+ jz hf_failed
+ mov rax,r12
+hf_install:
  mov rdx,QWORD PTR [rsi+72]
  mov QWORD PTR [rax],rdx
  mov rcx,QWORD PTR [r15+16]
@@ -280,9 +442,12 @@ hf_claim:
  cmp QWORD PTR [rbx+16],0
  jne hf_failed
  mov rcx,QWORD PTR [r15+24]
+ test rcx,rcx
+ jz hf_initialized
  mov rax,QWORD PTR [rsi+72]
  cmp QWORD PTR [rcx],rax
  jne hf_failed
+hf_initialized:
  mov eax,DWORD PTR [r15+44]
  or DWORD PTR [hf_report+12],eax
  jmp hf_leave

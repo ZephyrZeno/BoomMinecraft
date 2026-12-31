@@ -158,12 +158,21 @@ impl Universe {
         let mut hidden_arrays = Vec::with_capacity(forms.len());
         for (i, node) in forms.iter().enumerate() {
             let key = (node.key.loader.clone(), format!("[L{};", node.key.name));
+            let site = (i + 1).try_into()?;
+            let valid = match node.origin.source_id.as_str() {
+                super::client_hidden::SOURCE => {
+                    node.key.loader == "bootstrap"
+                        && node.key.name == super::client_hidden::alias(site)
+                }
+                super::client_injected::SOURCE => {
+                    let host = super::client_injected::host_id(catalog, node)?;
+                    node.key.name
+                        == super::client_injected::alias(&catalog.nodes[host].key.name, site)
+                }
+                _ => false,
+            };
             ensure!(
-                node.id == base + i
-                    && node.origin.source_id == super::client_hidden::SOURCE
-                    && node.key.loader == "bootstrap"
-                    && node.key.name == super::client_hidden::alias((i + 1).try_into()?)
-                    && descriptors.remove(&key),
+                node.id == base + i && valid && descriptors.remove(&key),
                 "Invalid hidden array owner"
             );
             hidden_arrays.push(key);

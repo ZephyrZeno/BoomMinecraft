@@ -320,3 +320,108 @@ cd_done:
  pop rbx
  ret
 boom_client_class_domain ENDP
+
+; (ACCP192/2, lookup type ID, ProtectionDomain oop, proposed hidden type ID).
+; -1 checks a request without changing the root bank. A publication also
+; requires an exact compiler-verified (lookup, hidden class) pair. No Java
+; code or allocation runs while the access stack lock is held.
+boom_client_injected_domain PROC FRAME
+ push rbx
+ .pushreg rbx
+ push rdi
+ .pushreg rdi
+ push rsi
+ .pushreg rsi
+ push r12
+ .pushreg r12
+ sub rsp,40
+ .allocstack 40
+ .endprolog
+ mov rdi,rcx
+ mov ebx,edx
+ mov rsi,r8
+ mov r12d,r9d
+ test rsi,rsi
+ jz cid_bad
+ call nac_pool_valid
+ test eax,eax
+ jz cid_bad
+ cmp ebx,DWORD PTR [rdi+116]
+ jae cid_bad
+ lea rax,boom_client_domain_table
+ cmp ebx,DWORD PTR [rax]
+ jae cid_bad
+ lea rdx,boom_client_domain_slots
+ mov ecx,DWORD PTR [rdx+rbx*4]
+ dec ecx
+ cmp ecx,DWORD PTR [rax+4]
+ jae cid_bad
+ cmp r12d,-1
+ je cid_check
+ cmp r12d,DWORD PTR [rdi+116]
+ jae cid_bad
+ lea rdx,cd_invoker_targets
+ mov ecx,DWORD PTR [rdx]
+ add rdx,4
+cid_search:
+ test ecx,ecx
+ jz cid_bad
+ cmp DWORD PTR [rdx+4],r12d
+ je cid_found
+ add rdx,8
+ dec ecx
+ jmp cid_search
+cid_found:
+ cmp DWORD PTR [rdx],ebx
+ jne cid_bad
+ mov rax,QWORD PTR [rdi+32]
+ mov ecx,DWORD PTR [rdi+116]
+ cmp DWORD PTR [rax+12],ecx
+ jne cid_bad
+ mov rdx,QWORD PTR [rax+24]
+ imul rcx,rbx,48
+ add rcx,rdx
+ imul rax,r12,48
+ add rax,rdx
+ test DWORD PTR [rax+24],2
+ jz cid_bad
+ ; Defining loader and module occupy the same two DWORDs in both rows.
+ mov rdx,QWORD PTR [rcx+16]
+ cmp QWORD PTR [rax+16],rdx
+ jne cid_bad
+cid_check:
+ lea rcx,[rdi+160]
+ call nac_acquire_exclusive
+ mov rdx,QWORD PTR [rdi+128]
+ mov r8,QWORD PTR [rdi+120]
+ xor eax,eax
+ cmp DWORD PTR [rdx+rbx*4],1
+ jne cid_unlock
+ cmp QWORD PTR [r8+rbx*8],rsi
+ jne cid_unlock
+ cmp r12d,-1
+ je cid_ok
+ cmp DWORD PTR [rdx+r12*4],0
+ jne cid_unlock
+ cmp QWORD PTR [r8+r12*8],0
+ jne cid_unlock
+ mov QWORD PTR [r8+r12*8],rsi
+ mov DWORD PTR [rdx+r12*4],1
+cid_ok:
+ mov eax,1
+cid_unlock:
+ mov ebx,eax
+ lea rcx,[rdi+160]
+ call nac_release_exclusive
+ mov eax,ebx
+ jmp cid_done
+cid_bad:
+ xor eax,eax
+cid_done:
+ add rsp,40
+ pop r12
+ pop rsi
+ pop rdi
+ pop rbx
+ ret
+boom_client_injected_domain ENDP

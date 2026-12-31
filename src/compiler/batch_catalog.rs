@@ -443,20 +443,36 @@ impl Catalog {
             loader: class.origin.loader.clone(),
             name: class.name.clone(),
         };
+        use super::{client_hidden, client_injected};
+        let g = class
+            .origin
+            .generated
+            .as_ref()
+            .context("Missing hidden class origin")?;
+        let profile = match class.origin.source_id.as_str() {
+            client_hidden::SOURCE => {
+                class.access == 0x30
+                    && key.loader == "bootstrap"
+                    && g.generator == client_hidden::GENERATOR
+                    && key.name == client_hidden::alias(g.site)
+            }
+            client_injected::SOURCE => {
+                class.access == client_injected::ACCESS
+                    && key.loader == client_injected::LOADER
+                    && g.generator == client_injected::GENERATOR
+                    && key.name == client_injected::alias(&g.host_class, g.site)
+            }
+            _ => false,
+        };
         ensure!(
             self.nodes.len() < 100_000
                 && self.methods + class.methods.len() <= 1_000_000
                 && class.class_id == self.nodes.len()
-                && class.access == 0x30
+                && profile
+                && g.site != 0
+                && class.methods.len() == 2
                 && class.superclass == "java/lang/Object"
                 && class.interfaces.is_empty()
-                && class.origin.source_id == super::client_hidden::SOURCE
-                && class
-                    .origin
-                    .generated
-                    .as_ref()
-                    .is_some_and(|g| g.generator == super::client_hidden::GENERATOR)
-                && key.loader == "bootstrap"
                 && !self.index.contains_key(&key)
                 && class
                     .methods
@@ -690,6 +706,13 @@ impl Catalog {
     }
     pub(super) fn nest_host(&self, id: usize) -> usize {
         let node = &self.nodes[id];
+        // BindCaller asks for NESTMATE. Only a validated original lookup
+        // may supply the nest, and its own NestHost must still be reciprocal.
+        if node.origin.source_id == super::client_injected::SOURCE {
+            return super::client_injected::host_id(self, node)
+                .map(|lookup| self.nest_host(lookup))
+                .unwrap_or(id);
+        }
         let Some(name) = &node.nest_host else {
             return id;
         };

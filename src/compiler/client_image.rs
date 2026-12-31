@@ -765,13 +765,20 @@ fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(St
     ))
 }
 
-fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan) -> bool {
+fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -> bool {
+    let route = if trailer
+        .get(super::client_hidden::TRAILER..)
+        .is_some_and(super::client_injected::tagged)
+    {
+        &plan.bind_chain
+    } else {
+        &plan.chain
+    };
     stop.exit == 86
         && stop.missing == Some(format!("boom_m{}", plan.native.1))
         && stop.cleanup_error.is_none()
-        && stop.frames.len() >= plan.chain.len()
-        && plan
-            .chain
+        && stop.frames.len() >= route.len()
+        && route
             .iter()
             .zip(&stop.frames)
             .all(|(&(owner, method), f)| (f.class as usize, f.method as usize) == (owner, method))
@@ -823,7 +830,7 @@ pub(crate) fn launch(
     validate_route("M", &stop)?;
     let (plan, sources) = inputs.forms.as_ref().context("Missing client form plan")?;
     let mut pending = super::client_hidden::Pending::default();
-    let forms = pending.observe(&trailer, plan, sources, can_capture(&stop, plan))?;
+    let forms = pending.observe(&trailer, plan, sources, can_capture(&stop, plan, &trailer))?;
     let method = stop
         .missing
         .as_deref()
@@ -854,7 +861,8 @@ pub(crate) fn launch(
             let (result, bytes) = run(dir.path(), &exe, &missing, selector)?;
             dir.close()?;
             validate_route(selector, &result)?;
-            let observation = pending.observe(&bytes, plan, sources, can_capture(&result, plan))?;
+            let observation =
+                pending.observe(&bytes, plan, sources, can_capture(&result, plan, &bytes))?;
             eprintln!(
                 "BoomAOT: {}.<clinit> exit {}, matched {:#x}, initialized {:#x}, requested {} bytes",
                 result.stage,
@@ -907,7 +915,7 @@ pub(crate) fn launch(
     if forms.queued || (added > 0 && rebuild_checks) {
         // The isolated diagnostic has exited. Only the launcher compiler can
         // extend the image, with a fresh key and a new set of nominal IDs.
-        eprintln!("BoomAOT: preparing {added} requested JDK LambdaForm(s)");
+        eprintln!("BoomAOT: preparing {added} requested JDK hidden class definition(s)");
         return Ok(None);
     }
     let extra = if checks.is_empty() {
@@ -1027,7 +1035,17 @@ mod tests {
         assemble_entry(dir.path(), &live, &body, &missing)?;
         let (plan, sources) = live.forms.as_mut().unwrap();
         plan.base = 230;
-        sources.bytes = vec![super::super::client_hidden::tests::fixture(); 2];
+        sources.bytes = vec![
+            super::super::client_hidden::tests::fixture(),
+            super::super::client_injected::tests::fixture(21),
+        ];
+        plan.invokers.insert(
+            1,
+            super::super::client_injected::Host {
+                id: 21,
+                name: "app/Test".into(),
+            },
+        );
         plan.forms = sources.fingerprints();
         let body = source(
             &live,
@@ -1230,6 +1248,44 @@ mod tests {
         failed[15] = 258;
         assert!(decode_workers(failed, 1, 0).is_err());
         assert_eq!(decode_workers(failed, 1, 6)?.error, 258);
+        Ok(())
+    }
+
+    #[test]
+    fn bind_caller_and_lambda_form_routes_do_not_mix() -> Result<()> {
+        let mut data = [0u8; REPORT_BYTES];
+        for (i, n) in [
+            (0, 0x4D4F4F42u32),
+            (1, 5),
+            (2, 1),
+            (3, 86),
+            (4, 1),
+            (10, 15),
+            (524, 2),
+        ] {
+            data[i * 4..i * 4 + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        let mut stop = decode(&data, 86, &["boom_m17".into()])?;
+        let mut plan = super::super::client_hidden::Plan::default();
+        plan.native = (8, 17);
+        plan.chain = [(1, 2), (3, 4), (5, 6), (5, 7)];
+        plan.bind_chain = [(1, 2), (3, 4), (9, 10), (11, 12)];
+        let mut wire = vec![0; super::super::client_hidden::TRAILER];
+        wire.extend(super::super::client_injected::tests::fixture(21));
+        for (route, bind) in [(plan.chain, false), (plan.bind_chain, true)] {
+            stop.frames = route
+                .into_iter()
+                .map(|(class, method)| Frame {
+                    class: class as u32,
+                    method: method as u32,
+                    pc: 0,
+                })
+                .collect();
+            assert_eq!(can_capture(&stop, &plan, &wire), bind);
+            assert_eq!(can_capture(&stop, &plan, &[]), !bind);
+            stop.frames[2].method += 1;
+            assert!(!can_capture(&stop, &plan, &wire));
+        }
         Ok(())
     }
 

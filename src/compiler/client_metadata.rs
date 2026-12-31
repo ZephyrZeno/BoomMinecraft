@@ -493,6 +493,16 @@ pub(super) fn build(
         .classes
         .extend(lookup.providers.classes.keys().copied());
     if !lookup.hidden_methods.is_empty() {
+        // Injected invokers have neither static fields nor <clinit>, so
+        // bytecode references alone need not request their ClassState.
+        needs.classes.extend(
+            session
+                .catalog()
+                .nodes
+                .iter()
+                .filter(|n| n.origin.source_id == super::client_injected::SOURCE)
+                .map(|n| n.id),
+        );
         needs
             .fields
             .insert(super::client_hidden::data_map(session.catalog())?);

@@ -418,11 +418,16 @@ pub(super) fn lower_hidden(
     first: usize,
 ) -> Result<Class> {
     ensure!(
-        origin
-            .generated
-            .as_ref()
-            .is_some_and(|g| g.generator == super::client_hidden::GENERATOR)
-            && origin.binary_name == parsed.name.replace('/', ".")
+        origin.generated.as_ref().is_some_and(|g| matches!(
+            (g.generator.as_str(), origin.source_id.as_str()),
+            (
+                super::client_hidden::GENERATOR,
+                super::client_hidden::SOURCE
+            ) | (
+                super::client_injected::GENERATOR,
+                super::client_injected::SOURCE
+            )
+        )) && origin.binary_name == parsed.name.replace('/', ".")
             && origin.java_class_major == parsed.major,
         "Different hidden compiler input"
     );

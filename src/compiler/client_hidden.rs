@@ -1,10 +1,10 @@
-//! AOT specialization for bootstrap LambdaForm definitions. Saved bytes are
+//! AOT specialization for JDK hidden classes. Saved bytes are
 //! compilation candidates. Only defineClass0 can publish a Class at runtime.
 use super::{
     batch_catalog::Catalog,
     classfile::ClassFile,
     client_graph::LinkInputs,
-    client_lookup, client_natives,
+    client_injected as injected, client_lookup, client_natives,
     client_reflection::{member, offset},
     original_replay::ReplaySession,
     symbolic::JavaType,
@@ -292,6 +292,18 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
     Ok(class)
 }
 
+// LambdaForms retain their raw Classfile on disk. An injected definition
+// includes its lookup class ID, even when another host uses identical bytes.
+fn decode(bytes: &[u8]) -> Result<(Option<usize>, &[u8], ClassFile)> {
+    ensure!(bytes.len() <= MAX_CLASS, "Oversized hidden class request");
+    if injected::tagged(bytes) {
+        let (host, raw) = injected::split(bytes)?;
+        Ok((Some(host), raw, injected::parse(raw)?))
+    } else {
+        Ok((None, bytes, parse(bytes)?))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Sources {
     pub directory: PathBuf,
@@ -318,8 +330,11 @@ impl Sources {
         let mut paths = vec![];
         for entry in fs::read_dir(&result.directory)? {
             let path = entry?.path();
-            if path.extension().is_some_and(|v| v == "class") {
-                ensure!(paths.len() < LIMIT, "Too many LambdaForm sources");
+            if path
+                .extension()
+                .is_some_and(|v| v == "class" || v == "bind")
+            {
+                ensure!(paths.len() < LIMIT, "Too many hidden sources");
                 paths.push(path);
             }
         }
@@ -329,21 +344,26 @@ impl Sources {
             let stat = path.metadata()?;
             ensure!(
                 stat.is_file() && stat.len() <= MAX_CLASS as u64,
-                "Invalid LambdaForm file"
+                "Invalid hidden class file"
             );
             let bytes = fs::read(path)?;
             ensure!(
                 *path == result.path(i, &bytes),
-                "Changed LambdaForm source or slot"
+                "Changed hidden source or slot"
             );
-            parse(&bytes)?;
+            decode(&bytes)?;
             result.bytes.push(bytes);
         }
         Ok(result)
     }
     fn path(&self, i: usize, bytes: &[u8]) -> PathBuf {
+        let ext = if injected::tagged(bytes) {
+            "bind"
+        } else {
+            "class"
+        };
         self.directory.join(format!(
-            "{i:02}-{}.class",
+            "{i:02}-{}.{ext}",
             files::digest_bytes(bytes).sha256
         ))
     }
@@ -351,16 +371,16 @@ impl Sources {
         self.bytes.iter().map(|v| files::digest_bytes(v)).collect()
     }
     fn append(&self, bytes: &[u8]) -> Result<()> {
-        parse(bytes)?;
+        decode(bytes)?;
         let i = self.bytes.len();
-        ensure!(i < LIMIT, "No free LambdaForm identities");
+        ensure!(i < LIMIT, "No free hidden identities");
         fs::create_dir_all(&self.directory)?;
         jdk::plain_chain(&self.directory)?;
         let path = self.path(i, bytes);
         let mut tmp = tempfile::NamedTempFile::new_in(&self.directory)?;
         std::io::Write::write_all(&mut tmp, bytes)?;
         tmp.persist_noclobber(&path)
-            .context("LambdaForm source changed during startup")?;
+            .context("Hidden source changed during startup")?;
         Ok(())
     }
 
@@ -375,26 +395,36 @@ impl Sources {
         let base = c.nodes.len();
         let first = c.methods;
         let mut forms = Vec::new();
+        let mut invokers = BTreeMap::new();
         for (i, bytes) in self.bytes.iter().enumerate() {
             let site = u16::try_from(i + 1)?;
-            let mut source = parse(bytes)?;
-            let mut decoded = parse(bytes)?;
-            source.rebind_hidden_self(&alias(site))?;
-            decoded.rebind_hidden_self(&alias(site))?;
+            let (host_id, raw, mut source) = decode(bytes)?;
+            let mut decoded = ClassFile::parse(raw)?;
+            let (lookup, identity, generator, source_id) = if let Some(id) = host_id {
+                let scope = injected::Host::read(c, id)?;
+                let name = injected::alias(&scope.name, site);
+                invokers.insert(i, scope);
+                (id, name, injected::GENERATOR, injected::SOURCE)
+            } else {
+                (host, alias(site), GENERATOR, SOURCE)
+            };
+            let owner = &c.nodes[lookup];
+            source.rebind_hidden_self(&identity)?;
+            decoded.rebind_hidden_self(&identity)?;
             let origin = ClassOrigin {
-                loader: "bootstrap".into(),
+                loader: owner.key.loader.clone(),
                 binary_name: source.name.replace('/', "."),
-                source_id: SOURCE.into(),
+                source_id: source_id.into(),
                 jar_entry: format!("hidden/{site}.class"),
                 java_class_major: source.major,
-                sha256: files::digest_bytes(bytes).sha256,
+                sha256: files::digest_bytes(raw).sha256,
                 generated: Some(Box::new(GeneratedOrigin {
-                    generator: GENERATOR.into(),
+                    generator: generator.into(),
                     abi: 1,
-                    host_loader: "bootstrap".into(),
-                    host_class: HOST.into(),
-                    host_source_id: owner.source_id.clone(),
-                    host_sha256: owner.sha256.clone(),
+                    host_loader: owner.key.loader.clone(),
+                    host_class: owner.key.name.clone(),
+                    host_source_id: owner.origin.source_id.clone(),
+                    host_sha256: owner.origin.sha256.clone(),
                     site,
                 })),
             };
@@ -407,8 +437,16 @@ impl Sources {
         for (pair, (class, name, sig, access)) in chain.iter_mut().zip(CHAIN) {
             *pair = member(c, class, name, sig, access)?;
         }
+        let mut bind_chain = chain;
+        for (pair, (class, name, sig, access)) in bind_chain[2..].iter_mut().zip(injected::ROUTE) {
+            *pair = member(c, class, name, sig, access)?;
+        }
         let string = c.lookup("bootstrap", "java/lang/String")?;
+        let class = c.lookup("bootstrap", "java/lang/Class")?;
         Ok(Plan {
+            invokers,
+            bind_chain,
+            class_name: offset(session, class, "name", "Ljava/lang/String;")?,
             native: native(c)?,
             host,
             chain,
@@ -433,6 +471,9 @@ pub(super) struct Plan {
     pub native: (usize, usize),
     pub host: usize,
     pub chain: [(usize, usize); 4],
+    pub bind_chain: [(usize, usize); 4],
+    pub invokers: BTreeMap<usize, injected::Host>,
+    class_name: usize,
     pub base: usize,
     pub first: usize,
     pub forms: Vec<FileDigest>,
@@ -449,6 +490,22 @@ impl Plan {
             self.base <= 100_000 && self.first <= 1_000_000 && self.forms.len() <= LIMIT,
             "Invalid hidden ID range"
         );
+        // Recheck the source catalog for fresh builds and receipt replays
+        // before admitting an injected method as a compilation root.
+        for (&slot, host) in &self.invokers {
+            ensure!(
+                slot < self.forms.len()
+                    && lookup.domains.has_source(host.id)
+                    && lookup
+                        .builtin_names
+                        .get(&host.id)
+                        .is_some_and(|(loader, name, _)| {
+                            Some(*loader) == super::client_services::slot(injected::LOADER)
+                                && name == &host.name.replace('/', ".")
+                        }),
+                "Invalid injected invoker source or lookup class"
+            );
+        }
         lookup
             .hidden_methods
             .extend(self.first..self.first + 2 * self.forms.len());
@@ -464,6 +521,10 @@ impl Plan {
     ) -> Result<()> {
         ensure!(
             self.forms == sources.fingerprints()
+                && self.bind_chain[..2] == self.chain[..2]
+                && self.class_name < 1024
+                && self.class_name.is_multiple_of(8)
+                && link.defines(injected::DOMAIN)
                 && self.base >= store.classes
                 && self.first >= store.methods
                 && classes.get(&self.host).is_some_and(|n| n == HOST)
@@ -483,6 +544,7 @@ impl Plan {
         for ((cid, uid), (owner, name, desc, access)) in
             std::iter::once((self.native, (LOADER, "defineClass0", NATIVE, 0x108)))
                 .chain(self.chain.into_iter().zip(CHAIN))
+                .chain(self.bind_chain.into_iter().skip(2).zip(injected::ROUTE))
         {
             let h = client_natives::owner(store, cid, owner)?;
             ensure!(
@@ -491,7 +553,7 @@ impl Plan {
                     && m.descriptor == desc
                     && m.access == access
                     && m.code_sha256.is_some() == (access & 0x100 == 0)),
-                "Changed LambdaForm request route"
+                "Changed hidden class request route"
             );
         }
         if !self.forms.is_empty() {
@@ -502,13 +564,27 @@ impl Plan {
         }
         for i in 0..self.forms.len() {
             let id = self.base + i;
+            let site = (i + 1) as u16;
+            let name = if let Some(h) = self.invokers.get(&i) {
+                h.verify(store)?;
+                ensure!(
+                    classes.get(&h.id) == Some(&h.name),
+                    "Unknown invoker lookup class"
+                );
+                injected::alias(&h.name, site)
+            } else {
+                ensure!(
+                    link.defines(&format!("boom_s{id}_0")),
+                    "Missing LambdaForm storage"
+                );
+                alias(site)
+            };
             ensure!(
-                classes.get(&id) == Some(&alias((i + 1) as u16))
+                classes.get(&id) == Some(&name)
                     && link.defines(&format!("boom_class{id}"))
-                    && link.defines(&format!("boom_s{id}_0"))
                     && (0..2)
                         .all(|j| link.defines(&format!("boom_m{}_body", self.first + 2 * i + j))),
-                "Missing LambdaForm body or storage for {id}"
+                "Missing hidden body or storage for {id}"
             );
         }
         Ok(())
@@ -518,6 +594,8 @@ impl Plan {
         let mut refs = BTreeSet::from([
             "boom_java_class_typeid".to_string(),
             "boom_java_class_pool".to_string(),
+            injected::DOMAIN.to_owned(),
+            "boom_provider_access_pool".to_string(),
         ]);
         if !self.forms.is_empty() {
             refs.extend([
@@ -526,8 +604,12 @@ impl Plan {
                 format!("boom_trace_method{}", self.native.1),
                 format!("boom_field_map{}", self.data_map),
             ]);
-            for i in self.base..self.base + self.forms.len() {
-                refs.extend([format!("boom_class{i}"), format!("boom_s{i}_0")]);
+            for slot in 0..self.forms.len() {
+                let id = self.base + slot;
+                refs.insert(format!("boom_class{id}"));
+                if !self.invokers.contains_key(&slot) {
+                    refs.insert(format!("boom_s{id}_0"));
+                }
             }
         }
         refs
@@ -535,7 +617,9 @@ impl Plan {
 
     pub(super) fn kernel(&self, sources: &Sources) -> Result<String> {
         ensure!(
-            self.forms == sources.fingerprints(),
+            self.forms == sources.fingerprints()
+                && self.forms.len() <= LIMIT
+                && self.invokers.keys().all(|&i| i < self.forms.len()),
             "Hidden source snapshot changed"
         );
         let mut table = String::new();
@@ -545,7 +629,8 @@ impl Plan {
             let kind = if matches!(
                 name.as_str(),
                 "boom_java_class_typeid" | "boom_java_class_load" | "boom_trace_enter"
-            ) || name.starts_with("boom_field_map")
+            ) || name == injected::DOMAIN
+                || name.starts_with("boom_field_map")
             {
                 "PROC"
             } else {
@@ -554,16 +639,24 @@ impl Plan {
             writeln!(ext, "EXTERN {name}:{kind}")?;
         }
         for (i, bytes) in sources.bytes.iter().enumerate() {
-            let name = parse(bytes)?.name;
+            let (host, raw, class) = decode(bytes)?;
             let id = self.base + i;
+            let scope = self.invokers.get(&i);
+            ensure!(host == scope.map(|h| h.id), "Changed invoker scope");
+            let (name, storage) = if let Some(h) = scope {
+                (format!("{}{}", h.name, injected::SUFFIX), "0".to_owned())
+            } else {
+                (class.name, format!("OFFSET boom_s{id}_0"))
+            };
             writeln!(
                 table,
-                " QWORD OFFSET hf_bytes{i},OFFSET hf_name{i},OFFSET boom_class{id},OFFSET boom_s{id}_0\n DWORD {},{},{id},{}",
-                bytes.len(),
+                " QWORD OFFSET hf_bytes{i},OFFSET hf_name{i},OFFSET boom_class{id},{storage}\n DWORD {},{},{id},{},{},0",
+                raw.len(),
                 name.len(),
-                1u32 << i
+                1u32 << i,
+                host.unwrap_or(self.host)
             )?;
-            for (kind, raw) in [("name", name.as_bytes()), ("bytes", bytes.as_slice())] {
+            for (kind, raw) in [("name", name.as_bytes()), ("bytes", raw)] {
                 writeln!(data, "hf_{kind}{i} LABEL BYTE")?;
                 for chunk in raw.chunks(32) {
                     writeln!(
@@ -582,7 +675,13 @@ impl Plan {
         for (cid, method) in self.chain {
             writeln!(route, " DWORD {method},{cid}")?;
         }
+        let mut bind_route = String::new();
+        for (cid, method) in self.bind_chain {
+            writeln!(bind_route, " DWORD {method},{cid}")?;
+        }
         let mut code = KERNEL
+            .replace("@HF_BIND_ROUTE@", &bind_route)
+            .replace("@HF_SUFFIX@", injected::SUFFIX)
             .replace("@HF_IMPORTS@", &ext)
             .replace("@HF_ROUTE@", &route)
             .replace("@HF_TABLE@", &table)
@@ -590,6 +689,13 @@ impl Plan {
         for (tag, v) in [
             ("COUNT", self.forms.len()),
             ("HOST", self.host),
+            ("CLASS_NAME", self.class_name),
+            ("SUFFIX_LENGTH", injected::SUFFIX.len()),
+            (
+                "APP_LOADER",
+                super::client_services::slot(injected::LOADER)
+                    .context("Missing injected invoker loader")? as usize,
+            ),
             ("BYTES_ID", self.byte_array),
             ("STRING", self.string),
             ("VALUE", self.value),
@@ -604,13 +710,15 @@ impl Plan {
     }
 }
 
-/// The wire format contains classfile bytes and slot masks only, never an
-/// object pointer, a Java String, class data, game arguments or credentials.
+/// Only slot masks, classfile bytes and an optional numeric host ID can
+/// cross this boundary. No Java String, object pointer or class data.
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Observation {
     pub matched: u32,
     pub initialized: u32,
     pub requested: Option<FileDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lookup_class: Option<usize>,
     pub queued: bool,
 }
 // All child processes share the *same* linked image. A new definition
@@ -689,11 +797,14 @@ impl Pending {
         if !bytes.is_empty() {
             ensure!(eligible, "Unexpected hidden source outside the generator");
             result.requested = Some(files::digest_bytes(bytes));
+            if injected::tagged(bytes) {
+                result.lookup_class = Some(injected::split(bytes)?.0);
+            }
             // Do not admit a repeat unless every byte-identical reservation was
             // used by a separate definition. A failure must not trigger a loop.
             if slots + self.classes.len() < LIMIT
                 && !self.classes.iter().any(|b| b == bytes)
-                && parse(bytes).is_ok()
+                && decode(bytes).is_ok()
                 && sources
                     .bytes
                     .iter()
@@ -1100,6 +1211,71 @@ pub(super) mod tests {
             );
         }
         fs::write(sources.path(0, &bytes), b"changed")?;
+        assert!(Sources::read(dir.path(), &identity).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn injected_candidates_are_separate_per_lookup_and_survive_cache_replay() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let identity = "b".repeat(64);
+        let mut plan = Plan {
+            host: 9,
+            base: 300,
+            first: 500,
+            ..Default::default()
+        };
+        let mut sources = Sources::read(dir.path(), &identity)?;
+        let mut pending = Pending::default();
+        for lookup in [11, 12] {
+            let payload = injected::tests::fixture(lookup);
+            let packet = trailer(0, 0, &payload);
+            assert!(pending.observe(&packet, &plan, &sources, false).is_err());
+            let obs = pending.observe(&packet, &plan, &sources, true)?;
+            assert_eq!(obs.lookup_class, Some(lookup as usize));
+            assert!(obs.queued);
+            assert!(!pending.observe(&packet, &plan, &sources, true)?.queued);
+            assert!(
+                !pending
+                    .observe(&trailer(0, 0, &payload[8..]), &plan, &sources, true)?
+                    .queued
+            );
+        }
+        assert_eq!(pending.publish(&sources)?, 2);
+        sources = Sources::read(dir.path(), &identity)?;
+        plan.forms = sources.fingerprints();
+        assert_ne!(plan.forms[0], plan.forms[1]);
+        assert!(plan.kernel(&sources).is_err());
+        for i in 0..2 {
+            plan.invokers.insert(
+                i,
+                injected::Host {
+                    id: 11 + i,
+                    name: format!("app/Caller{i}"),
+                },
+            );
+        }
+        let code = plan.kernel(&sources)?;
+        assert!(code.contains("OFFSET boom_class300,0"));
+        assert!(code.contains("OFFSET boom_class301,0"));
+        assert!(!code.contains("boom_s300_0"));
+        assert!(!plan.imports().contains("boom_s301_0"));
+        let mut pending = Pending::default();
+        assert!(
+            !pending
+                .observe(&trailer(2, 2, &sources.bytes[0]), &plan, &sources, true)?
+                .queued
+        );
+        assert!(
+            pending
+                .observe(&trailer(2, 2, &sources.bytes[1]), &plan, &sources, true)?
+                .queued
+        );
+        plan.invokers.get_mut(&1).unwrap().id = 11;
+        assert!(plan.kernel(&sources).is_err());
+        let path = sources.path(0, &sources.bytes[0]);
+        assert_eq!(path.extension().unwrap(), "bind");
+        fs::write(path, &sources.bytes[1])?;
         assert!(Sources::read(dir.path(), &identity).is_err());
         Ok(())
     }

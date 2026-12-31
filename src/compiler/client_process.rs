@@ -830,6 +830,7 @@ pub(super) fn verify(
         "boom_provider_windows_startup_service",
         "boom_provider_access_service",
         client_domains::SERVICE,
+        super::client_injected::DOMAIN,
         client_domains::TABLE,
         "boom_client_domain_slots",
     ] {

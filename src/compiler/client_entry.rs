@@ -308,7 +308,7 @@ fn inspect(
     jdk::plain_chain(&kernel)?;
     ensure!(
         fs::read_to_string(kernel)? == receipt.forms.kernel(sources)?,
-        "Different LambdaForm specialization"
+        "Different hidden class specialization"
     );
     let initializers = if diagnose_initializers {
         let log = initializer(

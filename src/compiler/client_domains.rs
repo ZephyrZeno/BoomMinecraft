@@ -101,6 +101,12 @@ impl Plan {
         Ok(())
     }
 
+    pub(super) fn has_source(&self, id: usize) -> bool {
+        self.slots
+            .get(id)
+            .is_some_and(|&slot| slot != 0 && (slot as usize) <= self.sources.len())
+    }
+
     pub(super) fn table(&self) -> Result<String> {
         let loader = client_services::slot(APPLICATION).context("Missing application loader")?;
         ensure!(
@@ -153,18 +159,32 @@ impl Plan {
 }
 
 pub(super) fn kernel(c: &Catalog, ids: &[usize; CALLBACKS.len()]) -> Result<String> {
+    let targets = c
+        .nodes
+        .iter()
+        .filter(|n| n.origin.source_id == super::client_injected::SOURCE)
+        .map(|n| Ok((super::client_injected::host_id(c, n)?, n.id)))
+        .collect::<Result<Vec<_>>>()?;
     render(
         [java(c, URI)?, java(c, SOURCE)?, java(c, LOADER)?],
         &ids[FIRST..],
+        &targets,
     )
 }
 
-fn render(classes: [usize; 3], callbacks: &[usize]) -> Result<String> {
+fn render(classes: [usize; 3], callbacks: &[usize], targets: &[(usize, usize)]) -> Result<String> {
     ensure!(
         callbacks.len() == 4,
         "Expected four protection domain callbacks"
     );
-    let mut body = KERNEL.to_owned();
+    let mut body = format!(
+        ".const\nALIGN 4\ncd_invoker_targets DWORD {}\n",
+        targets.len()
+    );
+    for (lookup, target) in targets {
+        writeln!(body, " DWORD {lookup},{target}")?;
+    }
+    body.push_str(KERNEL);
     for (key, id) in ["URI", "SOURCE", "LOADER"].into_iter().zip(classes) {
         body = body.replace(&format!("@CD_{key}@"), &id.to_string());
     }
@@ -256,6 +276,50 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn injected_roots_require_the_correct_unsigned_application_host() -> Result<()> {
+        use super::super::{client_hidden, client_injected, client_lookup};
+        let mut lookup = client_lookup::Roots::default();
+        let mut hidden = client_hidden::Plan::default();
+        hidden.forms.push(files::digest_bytes(b"candidate"));
+        hidden.invokers.insert(
+            0,
+            client_injected::Host {
+                id: 0,
+                name: "sample/Library".into(),
+            },
+        );
+        let app = client_services::slot(APPLICATION).unwrap();
+        let mut origins = Plan::default();
+        origins.slots.push(1);
+        assert!(!origins.has_source(0));
+        origins.sources.push(Source {
+            id: "library".into(),
+            sha256: "abc".into(),
+            uri: "file:/lib.jar".into(),
+        });
+        lookup.domains = origins;
+        for (slot, loader, name) in [
+            (0, app, "sample.Library"),
+            (2, app, "sample.Library"),
+            (1, 0, "sample.Library"),
+            (1, app, "sample.Other"),
+        ] {
+            lookup.domains.slots[0] = slot;
+            lookup
+                .builtin_names
+                .insert(0, (loader, name.into(), "abc".into()));
+            assert!(hidden.roots(&mut lookup).is_err());
+            assert!(lookup.hidden_methods.is_empty());
+        }
+        lookup
+            .builtin_names
+            .insert(0, (app, "sample.Library".into(), "abc".into()));
+        hidden.roots(&mut lookup)?;
+        assert_eq!(lookup.hidden_methods.len(), 2);
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_domain_service_assembles_with_the_process_access_pool() -> Result<()> {
@@ -269,7 +333,7 @@ mod tests {
                 body.push('\n');
             }
         }
-        body.push_str(&render([23, 24, 25], &[31, 32, 33, 34])?);
+        body.push_str(&render([23, 24, 25], &[31, 32, 33, 34], &[(7, 89)])?);
         body.push_str(&super::super::batch_frames::native_adapter(
             80,
             4,
@@ -298,6 +362,7 @@ mod tests {
         }
         let (exports, refs) = &symbols_seen[0];
         assert!(exports.contains(SERVICE) && exports.contains("boom_m80_native"));
+        assert!(exports.contains(super::super::client_injected::DOMAIN));
         for name in [TABLE, "boom_client_domain_slots"] {
             assert!(
                 refs.contains(name) && symbols_seen[1].0.contains(name),
