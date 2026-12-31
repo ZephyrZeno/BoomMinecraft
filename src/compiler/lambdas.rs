@@ -85,14 +85,33 @@ impl Sig {
         ensure!(s.starts_with('('), "Invalid lambda method descriptor");
         let mut p = 1;
         let mut arguments = Vec::new();
+        let mut slots = 0;
         while s.as_bytes().get(p) != Some(&b')') {
-            arguments.push(ty(s, &mut p, false)?);
-            ensure!(arguments.len() <= 16, "Lambda exceeds 16 argument values");
+            let argument = ty(s, &mut p, false)?;
+            slots += argument.width();
+            ensure!(
+                slots <= 255,
+                "Lambda descriptor exceeds 255 parameter slots"
+            );
+            arguments.push(argument);
         }
         p += 1;
         let result = ty(s, &mut p, true)?;
         ensure!(p == s.len(), "Trailing lambda descriptor data");
         Ok(Self { arguments, result })
+    }
+
+    fn slots(&self) -> usize {
+        self.arguments.iter().map(Ty::width).sum()
+    }
+
+    fn instance(descriptor: &str) -> Result<Self> {
+        let sig = Self::parse(descriptor)?;
+        ensure!(
+            sig.slots() < 255,
+            "Lambda receiver exceeds 255 parameter slots"
+        );
+        Ok(sig)
     }
 }
 fn wrapper(t: &Ty) -> Option<&'static str> {
@@ -169,26 +188,15 @@ impl Plan {
                 && site.arguments.len() == 3,
             "Lambda requires the exact standard metafactory protocol; alternate flags/bridges/serialization are not implemented"
         );
-        let factory = Sig::parse(&site.descriptor)?;
-        ensure!(
-            factory.result.0.starts_with('L') && factory.arguments.len() <= 15,
-            "Lambda factory must return an interface and fit receiver ABI"
-        );
         let sam_descriptor = class.method_type(site.arguments[0])?;
         let dynamic_descriptor = class.method_type(site.arguments[2])?;
-        let sam = Sig::parse(&sam_descriptor)?;
-        let dynamic = Sig::parse(&dynamic_descriptor)?;
         let implementation = class.method_handle(site.arguments[1])?;
-        ensure!(
-            (5..=9).contains(&implementation.reference_kind),
-            "Lambda implementation must be a direct method/constructor handle"
-        );
-        let effective = effective(&implementation)?;
-        ensure!(
-            sam.arguments.len() == dynamic.arguments.len()
-                && factory.arguments.len() + sam.arguments.len() == effective.arguments.len(),
-            "Lambda capture/SAM/implementation arity mismatch"
-        );
+        let (factory, _, _, _) = signatures(
+            &site.descriptor,
+            &sam_descriptor,
+            &dynamic_descriptor,
+            &implementation,
+        )?;
         ensure!(
             !site.name.starts_with('<') && !site.name.contains(['.', ';', '[', '/']),
             "Invalid lambda SAM name"
@@ -265,10 +273,12 @@ impl Plan {
             }
             Ok(ret) // return-only casts from Object/Number are checked by the generated adapter
         }
-        let f = Sig::parse(&self.factory_descriptor)?;
-        let sam = Sig::parse(&self.sam_descriptor)?;
-        let dynamic = Sig::parse(&self.dynamic_descriptor)?;
-        let target = effective(&self.implementation)?;
+        let (f, sam, dynamic, target) = signatures(
+            &self.factory_descriptor,
+            &self.sam_descriptor,
+            &self.dynamic_descriptor,
+            &self.implementation,
+        )?;
         for (i, (a, b)) in f.arguments.iter().zip(&target.arguments).enumerate() {
             ensure!(
                 a == b
@@ -335,8 +345,37 @@ impl Plan {
         ))
     }
 }
+// Captures are also passed to the generated instance constructor. Both
+// SAM signatures need a receiver. Recheck the shape when regenerating a
+// serialized plan, before indexing the target parameters.
+fn signatures(
+    factory: &str,
+    sam: &str,
+    dynamic: &str,
+    handle: &MethodHandle,
+) -> Result<(Sig, Sig, Sig, Sig)> {
+    let factory = Sig::instance(factory)?;
+    ensure!(
+        factory.result.0.starts_with('L'),
+        "Lambda factory must return an interface"
+    );
+    let sam = Sig::instance(sam)?;
+    let dynamic = Sig::instance(dynamic)?;
+    let target = effective(handle)?;
+    ensure!(
+        sam.arguments.len() == dynamic.arguments.len()
+            && factory.arguments.len() + sam.arguments.len() == target.arguments.len(),
+        "Lambda capture/SAM/implementation arity mismatch"
+    );
+    Ok((factory, sam, dynamic, target))
+}
+
 fn effective(handle: &MethodHandle) -> Result<Sig> {
-    let mut s = Sig::parse(&handle.descriptor)?;
+    let mut s = match handle.reference_kind {
+        6 => Sig::parse(&handle.descriptor)?,
+        5 | 7..=9 => Sig::instance(&handle.descriptor)?,
+        _ => bail!("Lambda implementation must be a direct method/constructor handle"),
+    };
     if matches!(handle.reference_kind, 5 | 7 | 9) {
         s.arguments.insert(0, Ty(format!("L{};", handle.owner)));
     }
@@ -347,10 +386,6 @@ fn effective(handle: &MethodHandle) -> Result<Sig> {
         );
         s.result = Ty(format!("L{};", handle.owner));
     }
-    ensure!(
-        s.arguments.len() <= 16,
-        "Lambda implementation exceeds value ABI"
-    );
     Ok(s)
 }
 
@@ -441,7 +476,7 @@ fn reference(code: &mut Vec<u8>, op: u8, index: u16) {
     code.push(op);
     code.extend(index.to_be_bytes());
 }
-fn load(code: &mut Vec<u8>, ty: &Ty, local: usize) {
+fn load(code: &mut Vec<u8>, ty: &Ty, local: usize) -> Result<()> {
     code.extend([
         if ty.reference() {
             0x19
@@ -453,8 +488,9 @@ fn load(code: &mut Vec<u8>, ty: &Ty, local: usize) {
                 _ => 0x15,
             }
         },
-        local as u8,
+        u8::try_from(local)?,
     ]);
+    Ok(())
 }
 fn cast(code: &mut Vec<u8>, p: &mut Pool, target: &Ty) -> Result<()> {
     if target.0 != "Ljava/lang/Object;" {
@@ -531,10 +567,12 @@ fn adapt(code: &mut Vec<u8>, p: &mut Pool, from: &Ty, to: &Ty, ret: bool) -> Res
     adapt(code, p, &primitive, to, ret)
 }
 fn generate(plan: &Plan) -> Result<Vec<u8>> {
-    let f = Sig::parse(&plan.factory_descriptor)?;
-    let sam = Sig::parse(&plan.sam_descriptor)?;
-    let dynamic = Sig::parse(&plan.dynamic_descriptor)?;
-    let target = effective(&plan.implementation)?;
+    let (f, sam, dynamic, target) = signatures(
+        &plan.factory_descriptor,
+        &plan.sam_descriptor,
+        &plan.dynamic_descriptor,
+        &plan.implementation,
+    )?;
     let mut p = Pool::default();
     let this = p.class(&plan.class_name)?;
     let parent = p.class("java/lang/Object")?;
@@ -560,14 +598,14 @@ fn generate(plan: &Plan) -> Result<Vec<u8>> {
     let mut local = 1;
     for (i, t) in f.arguments.iter().enumerate() {
         ctor.push(0x2a);
-        load(&mut ctor, t, local);
+        load(&mut ctor, t, local)?;
         local += t.width();
         reference(&mut ctor, 0xb5, field_refs[i]);
     }
     ctor.push(0xb1);
     let mut factory = Vec::new();
     if matches!(plan.implementation.reference_kind, 5 | 7 | 9) && !f.arguments.is_empty() {
-        load(&mut factory, &f.arguments[0], 0);
+        load(&mut factory, &f.arguments[0], 0)?;
         reference(
             &mut factory,
             0xb8,
@@ -584,7 +622,7 @@ fn generate(plan: &Plan) -> Result<Vec<u8>> {
     factory.push(0x59);
     let mut at = 0;
     for t in &f.arguments {
-        load(&mut factory, t, at);
+        load(&mut factory, t, at)?;
         at += t.width();
     }
     reference(
@@ -623,7 +661,7 @@ fn generate(plan: &Plan) -> Result<Vec<u8>> {
     }
     let mut at = 1;
     for (i, (u, t)) in sam.arguments.iter().zip(&dynamic.arguments).enumerate() {
-        load(&mut body, u, at);
+        load(&mut body, u, at)?;
         at += u.width();
         adapt(&mut body, &mut p, u, t, false)?;
         adapt(
@@ -652,15 +690,8 @@ fn generate(plan: &Plan) -> Result<Vec<u8>> {
         )?,
     );
     if opcode == 0xb9 {
-        body.extend([
-            (Sig::parse(&h.descriptor)?
-                .arguments
-                .iter()
-                .map(Ty::width)
-                .sum::<usize>()
-                + 1) as u8,
-            0,
-        ]);
+        // The effective interface signature already includes the receiver.
+        body.extend([u8::try_from(target.slots())?, 0]);
     }
     adapt(&mut body, &mut p, &target.result, &dynamic.result, true)?;
     adapt(&mut body, &mut p, &dynamic.result, &sam.result, true)?;
@@ -675,25 +706,37 @@ fn generate(plan: &Plan) -> Result<Vec<u8>> {
             _ => 0xac,
         }
     });
+    // Preserve the original stack bound for small templates. A factory
+    // keeps new + dup below the captures. The SAM may have both constructor
+    // references plus a wide argument before it is boxed into a single slot.
     let mut methods = vec![
-        (0x1002, p.utf("<init>")?, p.utf(&ctor_desc)?, local, ctor),
+        (
+            0x1002,
+            p.utf("<init>")?,
+            p.utf(&ctor_desc)?,
+            64,
+            local,
+            ctor,
+        ),
         (
             0x1009,
             p.utf(FACTORY)?,
             p.utf(&plan.factory_descriptor)?,
-            f.arguments.iter().map(Ty::width).sum(),
+            (f.slots() + 2).max(64),
+            f.slots(),
             factory,
         ),
         (
             0x1011,
             p.utf(&plan.method)?,
             p.utf(&plan.sam_descriptor)?,
+            (target.slots() + 3).max(64),
             at,
             body,
         ),
     ];
     if let Some(init) = singleton_init {
-        methods.push((0x1008, p.utf("<clinit>")?, p.utf("()V")?, 0, init));
+        methods.push((0x1008, p.utf("<clinit>")?, p.utf("()V")?, 64, 0, init));
     }
     let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65];
     bytes.extend(((p.0.len() + 1) as u16).to_be_bytes());
@@ -709,12 +752,12 @@ fn generate(plan: &Plan) -> Result<Vec<u8>> {
         }
     }
     bytes.extend((methods.len() as u16).to_be_bytes());
-    for (access, name, desc, locals, code) in methods {
+    for (access, name, desc, stack, locals, code) in methods {
         for v in [access as u16, name, desc, 1, code_name] {
             bytes.extend(v.to_be_bytes());
         }
         bytes.extend(((code.len() + 12) as u32).to_be_bytes());
-        for v in [64u16, locals as u16] {
+        for v in [u16::try_from(stack)?, u16::try_from(locals)?] {
             bytes.extend(v.to_be_bytes());
         }
         bytes.extend((code.len() as u32).to_be_bytes());
@@ -852,7 +895,6 @@ mod tests {
             "(Ljava.lang.String;)V",
             "()VV",
             "(I)",
-            "(IIIIIIIIIIIIIIIII)V",
         ] {
             assert!(Sig::parse(s).is_err(), "{s}");
         }
@@ -870,6 +912,63 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn captured_values_follow_jvm_slot_limits_and_grow_the_factory_stack() -> Result<()> {
+        for captures in ["I".repeat(17), "JD".repeat(20), "J".repeat(127)] {
+            let slots = Sig::parse(&format!("({captures})V"))?.slots();
+            let (class, mut site) = fixture("(I)I", "(I)I", &format!("({captures}I)I"));
+            site.descriptor = format!("({captures})Ljava/util/function/IntUnaryOperator;");
+            let plan = Plan::from_site(&class, 37, &site)?;
+            plan.validate_types(|_, _| Ok(false))?;
+            let raw = generate(&plan)?;
+            let g = ClassFile::parse(&raw)?;
+            assert_eq!(g.field_info.len(), captures.len());
+            let code = |name: &str| g.method(name, None).unwrap().code.as_ref().unwrap();
+            assert_eq!(usize::from(code("<init>").max_locals), slots + 1);
+            assert_eq!(usize::from(code(FACTORY).max_locals), slots);
+            assert!(usize::from(code(FACTORY).max_stack) >= slots + 2);
+            assert!(usize::from(code("applyAsInt").max_stack) >= slots + 1);
+            if slots == 254 {
+                assert!(code("<init>").bytes.windows(2).any(|s| s == [0x16, 253]));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn wide_signatures_reserve_receivers_and_preserve_invokeinterface_count() -> Result<()> {
+        let full = format!("({}I)V", "J".repeat(127));
+        assert_eq!(Sig::parse(&full)?.slots(), 255);
+        assert!(Sig::instance(&full).is_err());
+        assert!(Sig::parse(&format!("({})V", "D".repeat(128))).is_err());
+        let (class, mut site) = fixture("(I)I", "(I)I", "(II)I");
+        site.descriptor = "(I)Ljava/util/function/IntUnaryOperator;".into();
+        let mut p = Plan::from_site(&class, 37, &site)?;
+        p.implementation.descriptor = full.clone();
+        assert!(effective(&p.implementation).is_ok());
+        for kind in [5, 7, 8, 9] {
+            p.implementation.reference_kind = kind;
+            assert!(effective(&p.implementation).is_err());
+        }
+        p.implementation.interface = true;
+        p.implementation.descriptor = format!("({}I)I", "I".repeat(253));
+        p.factory_descriptor = format!(
+            "(Lp/Creator;{})Ljava/util/function/IntUnaryOperator;",
+            "I".repeat(253)
+        );
+        let raw = generate(&p)?;
+        let g = ClassFile::parse(&raw)?;
+        let code = g.method("applyAsInt", None)?.code.as_ref().unwrap();
+        assert!(
+            code.bytes
+                .windows(5)
+                .any(|w| w[0] == 0xb9 && w[3..] == [255, 0])
+        );
+        p.factory_descriptor = "(I)Ljava/util/function/IntUnaryOperator;".into();
+        assert!(generate(&p).is_err());
+        assert!(p.validate_types(|_, _| Ok(false)).is_err());
+        Ok(())
     }
     #[test]
     fn stateless_template_has_one_final_root_and_a_read_only_capture_factory() {
