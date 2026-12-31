@@ -111,6 +111,7 @@ pub(super) struct Sources {
     pools: client_constant_pool::Sources,
     nesting: client_nesting::Sources,
     attributes: BTreeMap<usize, ClassAttributes>,
+    permitted: BTreeMap<usize, Vec<attributes::Candidate>>,
 }
 fn flags(raw: u16, inner: Option<u16>) -> u32 {
     u32::from(raw) | (u32::from(inner.unwrap_or(raw) & !0x20) << 16)
@@ -129,6 +130,23 @@ impl Sources {
             .capture(session.catalog(), session.universe(), id, source)?;
         self.pools.capture(session, id, source)?;
         self.nesting.capture(session.catalog(), id, source);
+        if let Some(names) = &source.permitted_subclasses {
+            let catalog = session.catalog();
+            let loader = &catalog.nodes[id].key.loader;
+            let entries = names
+                .iter()
+                .map(|(slot, name)| attributes::Candidate {
+                    constant: *slot,
+                    name: name.clone(),
+                    target: if name.starts_with('[') {
+                        None
+                    } else {
+                        catalog.find(loader, name)
+                    },
+                })
+                .collect();
+            self.permitted.insert(id, entries);
+        }
         if source.attributes != ClassAttributes::default() {
             self.attributes.insert(id, source.attributes.clone());
         }
@@ -699,7 +717,14 @@ impl Sources {
             h.class_array,
             interface,
         )?)?;
-        let plan = attributes::Plan::new(u.first_array, omitted.clone(), self.attributes, string);
+        let plan = attributes::Plan::new(
+            u.first_array,
+            omitted.clone(),
+            self.attributes,
+            self.permitted,
+            h.class_array,
+            string,
+        );
         emit(&plan.source(h.classes, h.capacity, attributes)?)?;
         emit(&client_invoke::source(session, &h, invoke, &targets)?)?;
         h.pools = self.pools.write(session, &h, &omitted, pool, emit)?;
@@ -772,6 +797,10 @@ pub(super) fn verify(
         Ok(())
     })?;
     let plan: attributes::Plan = serde_json::from_reader(z.by_name("class-attributes.json")?)?;
+    ensure!(
+        plan.class_array == h.class_array,
+        "Changed permitted subclass array"
+    );
     let text = plan.source(h.classes, h.capacity, &attribute_methods)?;
     ensure!(
         group.matches_unit(unit + 2, &Symbols::new()?.module(&text).0),

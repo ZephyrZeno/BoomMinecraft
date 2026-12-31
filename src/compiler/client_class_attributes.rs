@@ -15,7 +15,7 @@ use std::{
 };
 
 const CLASS: &str = "java/lang/Class";
-pub(super) const SPECS: [Spec; 3] = [
+pub(super) const SPECS: [Spec; 4] = [
     (CLASS, "getRawAnnotations", "()[B", 0x100, 0),
     (CLASS, "getRawTypeAnnotations", "()[B", 0x100, 0),
     (
@@ -25,14 +25,31 @@ pub(super) const SPECS: [Spec; 3] = [
         0x102,
         0,
     ),
+    (
+        CLASS,
+        "getPermittedSubclasses0",
+        "()[Ljava/lang/Class;",
+        0x102,
+        0,
+    ),
 ];
+const PERMITTED: &str = "boom_class_permitted_subclasses_service";
 const RAW: &str = "boom_class_raw_annotations_service";
 const GENERIC: &str = "boom_class_generic_signature_service";
-const PREFIX: [&str; 3] = [
+const PREFIX: [&str; 4] = [
     "boom_client_annotations",
     "boom_client_type_annotations",
     "boom_client_signature",
+    "boom_client_permitted",
 ];
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Candidate {
+    pub constant: u16,
+    pub name: String,
+    pub target: Option<usize>,
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +57,8 @@ pub(super) struct Plan {
     first_array: usize,
     omitted: BTreeSet<usize>,
     entries: BTreeMap<usize, ClassAttributes>,
+    permitted: BTreeMap<usize, Vec<Candidate>>,
+    pub(super) class_array: usize,
     string: usize,
     value: usize,
     coder: usize,
@@ -121,12 +140,16 @@ impl Plan {
         first_array: usize,
         omitted: BTreeSet<usize>,
         entries: BTreeMap<usize, ClassAttributes>,
+        permitted: BTreeMap<usize, Vec<Candidate>>,
+        class_array: usize,
         string: &StringShape,
     ) -> Self {
         Self {
             first_array,
             omitted,
             entries,
+            permitted,
+            class_array,
             string: string.class_id,
             value: string.value_offset,
             coder: string.coder_offset,
@@ -134,17 +157,58 @@ impl Plan {
         }
     }
 
-    fn tables(&self, classes: usize, cap: usize) -> Result<[Table; 3]> {
+    // The original Java wrapper checks direct subtyping and accessibility.
+    // Omitted mirrors are unsupported, even when the name did resolve.
+    fn candidates(
+        &self,
+        classes: usize,
+        id: usize,
+        available: bool,
+        out: &mut Table,
+    ) -> Result<()> {
+        let Some(entries) = self.permitted.get(&id).filter(|_| available) else {
+            return out.push(available, None, 4);
+        };
+        ensure!(
+            entries.len() <= u16::MAX as usize,
+            "Too many permitted subclass constants"
+        );
+        let mut data = Vec::with_capacity(entries.len() * 4);
+        for row in entries {
+            ensure!(
+                row.constant != 0 && !row.name.is_empty(),
+                "Missing permitted subclass source"
+            );
+            let Some(target) = row.target else { continue };
+            ensure!(
+                target < classes && !row.name.starts_with('['),
+                "Invalid permitted subclass target"
+            );
+            if self.omitted.contains(&target) {
+                return out.push(false, None, 4);
+            }
+            data.extend_from_slice(&u32::try_from(target)?.to_le_bytes());
+        }
+        out.push(true, Some(&data), 4)
+    }
+
+    fn tables(&self, classes: usize, cap: usize) -> Result<[Table; 4]> {
         ensure!(
             classes <= self.first_array
                 && self.first_array < cap
                 && cap <= 0x100000
                 && self.first_array + PRIMITIVES.len() < cap
                 && self.omitted.iter().all(|&id| id < cap - PRIMITIVES.len())
-                && self.entries.keys().all(|&id| id < classes),
+                && self
+                    .entries
+                    .keys()
+                    .chain(self.permitted.keys())
+                    .all(|&id| id < classes)
+                && (self.first_array..cap - PRIMITIVES.len()).contains(&self.class_array)
+                && !self.omitted.contains(&self.class_array),
             "Invalid class attribute universe"
         );
-        let mut types = [Table::default(), Table::default(), Table::default()];
+        let mut types: [Table; 4] = std::array::from_fn(|_| Table::default());
         for id in 0..cap {
             let available = (id < classes || id >= self.first_array) && !self.omitted.contains(&id);
             let row = self.entries.get(&id);
@@ -161,6 +225,7 @@ impl Plan {
                     .collect::<Vec<_>>()
             });
             types[2].push(available, signature.as_deref(), 2)?;
+            self.candidates(classes, id, available, &mut types[3])?;
         }
         Ok(types)
     }
@@ -195,7 +260,14 @@ impl Plan {
             let pool = format!("{prefix}_pool");
             writeln!(out, ".const\nALIGN 8\nPUBLIC {pool}")?;
             let len = table.bytes.len();
-            let service = if i == 2 {
+            let service = if i == 3 {
+                let array = self.class_array;
+                writeln!(out,"{pool} DWORD 043535043h,1,80,{cap}
+ QWORD OFFSET {prefix}_rows,OFFSET boom_java_class_pool,OFFSET boom_heap_ptr,OFFSET boom_t{array},OFFSET {prefix}_data
+ DWORD {},16,{array},0
+ QWORD 0",len/4)?;
+                PERMITTED
+            } else if i == 2 {
                 writeln!(
                     out,
                     "{pool} DWORD 047495347h,1,96,{cap}
@@ -227,6 +299,7 @@ impl Plan {
         for kernel in [
             include_str!("../../native/providers/class_raw_annotations.asm.inc"),
             include_str!("../../native/providers/class_generic_signature.asm.inc"),
+            include_str!("../../native/providers/class_permitted_subclasses.asm.inc"),
         ] {
             for line in kernel
                 .lines()
@@ -238,7 +311,7 @@ impl Plan {
         Ok(out)
     }
     pub(super) fn verify(&self, defs: &BTreeSet<String>, refs: &BTreeSet<String>) -> Result<()> {
-        for service in [RAW, GENERIC] {
+        for service in [RAW, GENERIC, PERMITTED] {
             ensure!(
                 defs.contains(service),
                 "Missing class metadata service {service}"
@@ -254,6 +327,9 @@ impl Plan {
         }
         for name in [
             "boom_java_class_typeid",
+            "boom_java_class_load",
+            "boom_typed_multi_new",
+            &format!("boom_t{}", self.class_array),
             "boom_java_class_pool",
             "boom_heap_ptr",
             "boom_array_new",
@@ -302,6 +378,8 @@ mod tests {
                     },
                 ),
             ]),
+            permitted: BTreeMap::new(),
+            class_array: 5,
             string: 1,
             value: 0,
             coder: 12,
@@ -310,7 +388,7 @@ mod tests {
     }
     #[test]
     fn mirror_rows_distinguish_unavailable_absent_empty_and_present() -> Result<()> {
-        let [annotations, types, signatures] = plan().tables(4, 16)?;
+        let [annotations, types, signatures, _] = plan().tables(4, 16)?;
         assert_eq!(annotations.bytes, [0, 1, 0, 8, 0, 0, 0, 0]);
         assert_eq!(annotations.rows[0], [2, 6, 0, 0]);
         assert_eq!(annotations.rows[3], [2, 2, 6, 0]);
@@ -326,6 +404,36 @@ mod tests {
                 assert_eq!(t.rows[i], [1, 0, 0, 0]);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn permitted_classes_preserve_order_and_distinguish_absent_from_empty() -> Result<()> {
+        let mut p = plan();
+        let make = |name: &str, id| Candidate {
+            constant: 7,
+            name: name.to_owned(),
+            target: id,
+        };
+        p.permitted.insert(
+            0,
+            vec![
+                make("B", Some(3)),
+                make("Missing", None),
+                make("[LA;", None),
+                make("A", Some(1)),
+            ],
+        );
+        p.permitted.insert(1, vec![]);
+        p.permitted.insert(3, vec![make("Excluded", Some(2))]);
+        let [_, _, _, t] = p.tables(4, 16)?;
+        assert_eq!(t.rows[0], [2, 2, 0, 0]);
+        assert_eq!(t.bytes, [3, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(t.rows[1], [2, 0, 2, 0]);
+        assert_eq!(t.rows[3], [0; 4]);
+        assert_eq!(t.rows[5], [1, 0, 0, 0]);
+        p.permitted.insert(0, vec![make("NotAClass", Some(5))]);
+        assert!(p.tables(4, 16).is_err());
         Ok(())
     }
 

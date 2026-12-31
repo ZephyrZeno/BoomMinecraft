@@ -35,6 +35,7 @@ pub(super) struct ClassAttributes {
 #[derive(Debug)]
 pub struct ClassFile {
     pub(super) attributes: ClassAttributes,
+    pub(super) permitted_subclasses: Option<Vec<(u16, String)>>,
     pub name: String,
     pub super_name: String,
     pub access: u16,
@@ -806,12 +807,27 @@ impl ClassFile {
         let mut declared_members = Vec::new();
         let mut record_components = None;
         let mut attributes = ClassAttributes::default();
+        let mut permitted_subclasses = None;
         let mut inner_classes_seen = false;
         for _ in 0..reader.u16()? {
             let attribute = text(&constants, reader.u16()?)?;
             let size = reader.u32()? as usize;
             let content = reader.take(size)?;
             match attribute.as_str() {
+                "PermittedSubclasses" if major >= 61 => {
+                    ensure!(
+                        permitted_subclasses.is_none() && access & 0x10 == 0,
+                        "Invalid or duplicate PermittedSubclasses"
+                    );
+                    let mut body = Reader::new(content);
+                    let mut names = Vec::new();
+                    for _ in 0..body.u16()? {
+                        let index = body.u16()?;
+                        names.push((index, class_name(&constants, index)?));
+                    }
+                    body.finish()?;
+                    permitted_subclasses = Some(names);
+                }
                 "RuntimeVisibleAnnotations" | "RuntimeVisibleTypeAnnotations" => {
                     let slot = if attribute == "RuntimeVisibleAnnotations" {
                         &mut attributes.annotations
@@ -1035,6 +1051,7 @@ impl ClassFile {
             declared_members,
             record_components,
             attributes,
+            permitted_subclasses,
             field_reflection,
             method_reflection,
             pool_bytes,
@@ -1340,7 +1357,7 @@ mod tests {
     #[test]
     fn class_attributes_preserve_source_bytes_and_signature_units() -> Result<()> {
         fn class(attrs: &[(u16, &[u8])]) -> Vec<u8> {
-            let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 10];
+            let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 11];
             for s in [
                 b"C".as_slice(),
                 b"java/lang/Object",
@@ -1349,13 +1366,14 @@ mod tests {
                 b"Signature",
                 b"T\xed\xa0\x80;",
                 b"Lp/Marker;",
+                b"PermittedSubclasses",
             ] {
                 b.push(1);
                 b.extend((s.len() as u16).to_be_bytes());
                 b.extend(s);
             }
             b.extend([7, 0, 1, 7, 0, 2]);
-            for n in [0x21u16, 8, 9, 0, 0, 0, attrs.len() as u16] {
+            for n in [0x21u16, 9, 10, 0, 0, 0, attrs.len() as u16] {
                 b.extend(n.to_be_bytes());
             }
             for (kind, data) in attrs {
@@ -1364,6 +1382,23 @@ mod tests {
                 b.extend(*data);
             }
             b
+        }
+        let candidates = [0, 2, 0, 10, 0, 9];
+        let permitted = ClassFile::parse(&class(&[(8, &candidates)]))?.permitted_subclasses;
+        assert_eq!(
+            permitted,
+            Some(vec![
+                (10, "java/lang/Object".to_owned()),
+                (9, "C".to_owned())
+            ])
+        );
+        assert_eq!(
+            ClassFile::parse(&class(&[(8, &[0, 0])]))?.permitted_subclasses,
+            Some(vec![])
+        );
+        assert!(ClassFile::parse(&class(&[(8, &candidates), (8, &candidates)])).is_err());
+        for bad in [&[0, 1, 0, 7][..], &[0, 0, 1], &[0, 1], &[0, 1, 0, 0]] {
+            assert!(ClassFile::parse(&class(&[(8, bad)])).is_err());
         }
         let a = [0, 1, 0, 7, 0, 0];
         let t = [0, 1, 0x10, 255, 255, 0, 0, 7, 0, 0];
@@ -1380,7 +1415,7 @@ mod tests {
         for id in [3, 4, 5] {
             assert!(ClassFile::parse(&class(&[(id, &[0, 6]), (id, &[0, 6])])).is_err());
         }
-        for bad in [&[0u8][..], &[0, 0], &[0, 8], &[0, 10]] {
+        for bad in [&[0u8][..], &[0, 0], &[0, 9], &[0, 11]] {
             assert!(ClassFile::parse(&class(&[(5, bad)])).is_err());
         }
         Ok(())

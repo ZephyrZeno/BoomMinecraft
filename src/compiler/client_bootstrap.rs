@@ -680,7 +680,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 229);
+        assert_eq!(specs.len(), 230);
         for (owner, name, desc, access, op) in super::super::client_class_attributes::SPECS {
             assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
                 && s.owner == owner
