@@ -521,6 +521,9 @@ pub(super) fn build(
     needs
         .fields
         .extend(super::client_process::maps(session.catalog())?);
+    needs
+        .fields
+        .extend(super::client_stack_walk::maps(session)?);
     needs.fields.extend(super::client_phase2::maps(session)?);
     needs.fields.extend(super::client_nio::maps(session)?);
     needs.classes.extend(lookup.classes.keys().copied());

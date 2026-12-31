@@ -680,7 +680,21 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 223);
+        assert_eq!(specs.len(), 226);
+        use super::super::client_stack_walk as walk;
+        for (owner, name, desc, access, op) in [walk::CHECK, walk::FIRST, walk::FETCH] {
+            assert!(specs.iter().any(|s| s.group == client_process::GROUP
+                && s.owner == owner
+                && s.name == name
+                && s.descriptor == desc
+                && s.access == access
+                && s.operation == Some(op)
+                && client_process::traced(owner, name)));
+        }
+        assert_eq!(
+            client_process::CALLBACKS[walk::CALLBACK_SLOT],
+            walk::CALLBACK
+        );
         assert!(specs.iter().any(|s| s.group == client_process::GROUP
             && s.owner == "java/security/AccessController"
             && s.name == "getProtectionDomain"

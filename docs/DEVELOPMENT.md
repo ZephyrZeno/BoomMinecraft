@@ -491,9 +491,22 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 **打包版验证**　504 项库测试和三项 x64 集成测试通过。核对生成的目标文件后，确认 8,269 个原版类共用签名来源槽 71，26,306 个未签名库类仍使用之前的 70 个来源。25 个证书扩展构造方法均有汇编方法体，并已进入反射和方法句柄分派表。
 
-首次编译和复用缓存时，`LogUtils` 和 `SwitchBootstraps` 的隔离检查都返回 91。`gvu.<clinit>` 在偏移 13 调用 `LogUtils.getLogger`，经 `StackWalker.getCallerClass` 进入 `StackStreamFactory.init`，在偏移 0 遇到未接入客户端的 `checkStackWalkModes()Z`（`boom_m43005`，退出码 86）。三个进程启动的 3、2、3 个工作线程均已回收。无账号主入口仍在原版必填参数检查处停止。
+接入调用栈遍历之前，首次编译和复用缓存时，`LogUtils` 和 `SwitchBootstraps` 的隔离检查都返回 91。`gvu.<clinit>` 在偏移 13 调用 `LogUtils.getLogger`，经 `StackWalker.getCallerClass` 进入 `StackStreamFactory.init`，在偏移 0 遇到未接入客户端的 `checkStackWalkModes()Z`（`boom_m43005`，退出码 86）。三个进程启动的 3、2、3 个工作线程均已回收。无账号主入口仍在原版必填参数检查处停止。
 
 另一轮隔离测试使用同一组目标文件，在计时器进程停止时读取已发布的保护域。签名者数量为 1，时间戳为空，证书路径中的四份编码按顺序与离线对照逐字节一致。另测了初始化顺序的影响。先初始化日志后，`AccessController.getProtectionDomain` 和 `Class.getProtectionDomain0` 对 `gvu` 和 `Main` 返回同一个保护域。若在 JDK 启动完成后立即从测试入口查询，加载安全属性时创建清理线程，`AccessController.getContext` 仍会报告状态 7。这个更早的调用顺序尚待处理。
+
+### 从汇编调用栈查找日志调用者
+
+`gvu` 在初始化时调用 `LogUtils.getLogger()`。这个方法需要 `StackWalker.getCallerClass()` 返回调用者的 `Class` 对象。为此，[编译器](../src/compiler/client_stack_walk.rs)从锁定的 `java.base` 解析三个原生方法和私有回调 `AbstractStackWalker.doStackWalk`，并让回调经过正常的依赖分析和汇编。方法号、`Class[]` 类型、四个继承字段的布局和应跳过的实现类均来自当前客户端。入口缓存版本升至 46。
+
+[模式检查](../native/providers/stack_walk_mode_check.asm.inc)比较 JDK 的三个模式常量。[调用栈遍历](../native/providers/stack_walk_class_only_v2.asm.inc)在平台线程上处理 `CallerClassFinder` 的模式 6，从线程自己的汇编栈帧读取类对象，跳过栈遍历实现类并过滤隐藏帧。JDK 回调负责过滤反射和方法句柄帧、选择调用者。后续取帧须匹配原线程、上下文和遍历对象。调用 JDK 时不持有遍历记录的锁，回调返回或抛出异常后都会释放记录。普通 `StackFrameInfo` 遍历、续体、虚拟线程以及未支持的生成帧仍保留诊断。
+
+**验证范围**　506 项库测试和四项 x64 集成测试通过。两组汇编夹具分别运行了 97 次模式检查和 40 次顶层遍历请求。[并发测试](../tests/client_stack_walk.rs)让两个 Windows 线程同时进入回调，各自分两批读取两个类。一个回调正常返回，另一个留下待处理异常。重复 128 轮，两边都保留了各自的游标和结果，结束后没有活动记录。该测试使用受控的线程数据和回调，未测量游戏帧率。
+
+
+**打包版复测**　隔离执行计时器初始化时，`getCallerClass` 经过 JDK 回调返回了 `gvu` 的类对象。`LogUtils.getLogger` 随后进入 SLF4J 和 Log4j。启动流程从 32 份隐藏类定义开始，两次重试先后为 `ProviderUtil` 编入调用者绑定类和服务加载类，分别复用了 1,625 和 1,624 个依赖包，共 1,626 个包。调用者绑定类与 `PropertiesUtil$Environment` 使用的定义具有相同的类文件字节，但查找类不同。复测核对了生成的类、所属宿主和各自的方法。
+
+首次构建和复用缓存都在 Log4j 的 `StackLocator.getCallerClass` 调用 `StackWalker.walk` 时停止。独立跟踪记录了 14 层调用栈。第二次 `callStackWalk` 请求模式 0，跳过 0 帧，首批请求 6 帧。此时需要填充 `StackFrameInfo`，当前入口返回状态 20，诊断退出码为 87。三个工作线程均已回收。正常无账号入口仍在必填参数检查处停止。
 
 ### 无账号启动诊断
 
@@ -534,14 +547,14 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 ### 客户端链接结果
 
-在 32 份隐藏类定义下，打包版生成了 506,584 个汇编方法体、227 个启动报告统计的原生方法适配和 339,576 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
+在 34 份隐藏类定义下，打包版生成了 506,595 个汇编方法体（含 `Main` 的 8 个方法）、230 个启动报告统计的原生方法适配和 339,580 个调用入口。原版客户端覆盖 68,224 / 71,190 个方法，覆盖的原始字节码共 3,137,653 字节。该比例只衡量方法翻译覆盖率。
 
-将 2,095 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,237 个未解析符号**。接入原版签名来源后新增了 23 个方法体和 50 个调用入口，未解析符号清单保持不变。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
+将 2,097 个目标文件与汇编运行时及 Windows 导入库核对后，还有 **2,234 个未解析符号**。本次接入了 `checkStackWalkModes`、`callStackWalk` 和 `fetchStackFrames`，没有新增未解析符号。下表覆盖完整依赖图。启动过程能否经过某个检查点，还取决于该次运行的调用路径和已接入方法的行为。
 
 | 缺口 | 符号数 | 来源 |
 | --- | ---: | --- |
 | 调用入口 | 166 | 123 个 `invokevirtual`、14 个 `invokestatic`、1 个 `invokespecial` 和 28 个 `invokedynamic` |
-| 方法 | 1,830 | 1,690 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
+| 方法 | 1,827 | 1,687 个原生声明、122 个 Vulkan 适配、16 个缺少类型的方法和 2 个未通过字节码校验的方法 |
 | 类解析 | 241 | 原始输入没有提供相应类的定义 |
 
 17 个 ZIP 相关入口中，13 个补上了已有的链接缺口。另四个入口是 `Inflater.setDictionaryBuffer`、`Inflater.getAdler`、`CRC32.updateByteBuffer0` 和 `Adler32.updateByteBuffer`，已由隔离程序直接验证。

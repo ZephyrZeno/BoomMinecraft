@@ -9,6 +9,7 @@ use super::{
     batch_frames::FrameMethod,
     batch_literals, batch_metadata, client_calls, client_domains, client_graph,
     client_metadata::{self, Group},
+    client_stack_walk as walk,
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -41,7 +42,7 @@ pub(super) const ENV_IMPORTS: [&str; 4] = [
     "GetEnvironmentStringsA",
     "FreeEnvironmentStringsA",
 ];
-type Spec = (&'static str, &'static str, &'static str, u16, u32);
+pub(super) type Spec = (&'static str, &'static str, &'static str, u16, u32);
 const ENV_NATIVE: Spec = (
     ENVIRONMENT,
     "environmentBlock",
@@ -56,7 +57,14 @@ const ACCESS_DOMAIN: Spec = (
     0x10a,
     0,
 );
-const TRACED: [Spec; 3] = [client_domains::NATIVE, ENV_NATIVE, ACCESS_DOMAIN];
+const TRACED: [Spec; 6] = [
+    client_domains::NATIVE,
+    ENV_NATIVE,
+    ACCESS_DOMAIN,
+    walk::CHECK,
+    walk::FIRST,
+    walk::FETCH,
+];
 
 const SERVICES: [Spec; 10] = [
     (SIGNAL, "findSignal0", "(Ljava/lang/String;)I", 0x10a, 0),
@@ -100,7 +108,8 @@ pub(super) fn traced(owner: &str, name: &str) -> bool {
 fn owner_access(owner: &str) -> Result<u16> {
     match owner {
         SIGNAL | ACCESS | client_domains::CLASS => Ok(0x31),
-        ENVIRONMENT => Ok(0x30),
+        ENVIRONMENT | walk::FACTORY => Ok(0x30),
+        walk::WALKER => Ok(0x420),
         THREAD | OBJECT | ERROR_MODE => Ok(0x21),
         _ => anyhow::bail!("Unknown process native owner"),
     }
@@ -126,7 +135,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 37..41 build a code source and use the defining loader's cache.
 // Slots 41..45 materialize Unsafe.allocateInstance failures.
 // Slots 45..49 construct the verified client's signer and certificate path.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 49] = [
+// Slot 49 invokes AbstractStackWalker.doStackWalk with a live trace cursor.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 50] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -311,6 +321,7 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 49] = [
         "([Ljava/lang/Object;)Ljava/util/List;",
         0x89,
     ),
+    walk::CALLBACK,
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
@@ -851,6 +862,7 @@ pub(super) fn build(
     kernels(&mut body);
     body.push_str(&client_domains::kernel(s.catalog(), ids)?);
     body.push_str(&super::client_signers::kernel(s, ids)?);
+    body.push_str(&walk::kernel(s, ids[walk::CALLBACK_SLOT])?);
     let c = s.catalog();
     let string = java(c, "java/lang/String")?;
     body.push_str(&environment_data(
@@ -879,6 +891,8 @@ pub(super) fn build(
         let method = node.method_ids[slot];
         let (pool, service) = match (owner, name) {
             (ENVIRONMENT, "environmentBlock") => (ENV_POOL, ENV_SERVICE),
+            (walk::FACTORY, _) => walk::CHECK_SERVICE,
+            (walk::WALKER, _) => walk::SERVICE,
             (SIGNAL, "findSignal0") => (
                 "boom_provider_signal_lookup_pool",
                 "boom_provider_signal_lookup_service",
@@ -981,6 +995,7 @@ pub(super) fn verify(
             "Missing process data {name}"
         );
     }
+    walk::verify(defs, refs)?;
     for api in ENV_IMPORTS {
         ensure!(
             refs.contains(api),
@@ -1003,6 +1018,7 @@ pub(super) fn verify(
         .iter()
         .chain(&ids[client_domains::CALLBACK_RANGE])
         .chain(&ids[super::client_signers::CALLBACKS])
+        .chain([&ids[walk::CALLBACK_SLOT]])
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs
