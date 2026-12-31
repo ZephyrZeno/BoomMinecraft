@@ -1,4 +1,4 @@
-//! Same-launch replay of the unmodified prefix of the dependency walk.
+//! Same-launch replay of independently verified dependency waves.
 //! The first translation and its graph digest must come from this process.
 //! We still recompute the frontier, dispatch, metadata and link for this pass.
 use super::*;
@@ -73,14 +73,14 @@ pub(super) struct Proof {
 }
 
 #[derive(Default)]
-pub(super) struct Prefix {
+pub(super) struct Replay {
     waves: std::vec::IntoIter<Wave>,
     checked: Ids,
     pub methods: usize,
     pub count: usize,
 }
 
-impl Prefix {
+impl Replay {
     pub(super) fn checked_classes(&self) -> usize {
         self.checked.len()
     }
@@ -126,6 +126,40 @@ impl Prefix {
             && prior.volatile.range(first..end).next().is_none()
     }
 
+    // The current graph decides what the next wave needs. Consume exactly
+    // one old wave per newly computed frontier. A local miss (for example
+    // new hidden methods) does not disqualify independent later waves.
+    fn candidate(
+        &mut self,
+        base: usize,
+        first: usize,
+        prior: Option<&RetryPacks>,
+        needed: &Ids,
+    ) -> Result<Option<Wave>> {
+        let Some(wave) = self.waves.next() else {
+            return Ok(None);
+        };
+        let prior = prior.context("Missing translation retry")?;
+        Ok(Self::matches(&wave, needed, base, first, prior).then_some(wave))
+    }
+
+    // A rejected class may occur again after the fallback translation.
+    // Cache only successful checks of the original constant pool.
+    fn reusable_source(
+        &mut self,
+        class: usize,
+        mentions_hidden: impl FnOnce() -> Result<bool>,
+    ) -> Result<bool> {
+        if self.checked.contains(&class) {
+            return Ok(true);
+        }
+        if mentions_hidden()? {
+            return Ok(false);
+        }
+        self.checked.insert(class);
+        Ok(true)
+    }
+
     pub(super) fn take(
         &mut self,
         scope: &Scope,
@@ -134,17 +168,15 @@ impl Prefix {
         archives: &ClassArchives,
         needed: &Ids,
     ) -> Result<Option<Wave>> {
-        let Some(wave) = self.waves.next() else {
+        let Some(wave) = self.candidate(
+            scope.first_hidden,
+            packs.next,
+            packs.previous.as_ref(),
+            needed,
+        )?
+        else {
             return Ok(None);
         };
-        let prior = packs
-            .previous
-            .as_ref()
-            .context("Missing translation retry")?;
-        if !Self::matches(&wave, needed, scope.first_hidden, packs.next, prior) {
-            self.waves = Default::default();
-            return Ok(None);
-        }
         let catalog = session.catalog();
         for item in &wave.methods {
             let node = &catalog.nodes[item.class_id];
@@ -155,21 +187,21 @@ impl Prefix {
                     && node.method_ids.binary_search(&item.id).is_ok(),
                 "Different dependency source on retry"
             );
-            if self.checked.insert(item.class_id) {
-                let mentioned = if let Some(g) = session.lambdas.generated(item.class_id) {
+            if !self.reusable_source(item.class_id, || {
+                if let Some(g) = session.lambdas.generated(item.class_id) {
                     ensure!(g.ir.origin == node.origin, "Different retry lambda origin");
-                    Self::mentions_hidden(&g.raw.pool_bytes)
+                    Ok(Self::mentions_hidden(&g.raw.pool_bytes))
                 } else {
                     ensure!(
                         node.origin.generated.is_none(),
                         "Unexpected generated retry source"
                     );
-                    Self::mentions_hidden(&session.original_bytes(&node.origin, archives)?)
-                };
-                if mentioned {
-                    self.waves = Default::default();
-                    return Ok(None);
+                    Ok(Self::mentions_hidden(
+                        &session.original_bytes(&node.origin, archives)?,
+                    ))
                 }
+            })? {
+                return Ok(None);
             }
         }
         self.count += 1;
@@ -296,9 +328,9 @@ mod tests {
             client_injected::alias("p/Host", 7),
             crate::compiler::client_service_lambda::alias("p/Host", 8),
         ] {
-            assert!(Prefix::mentions_hidden(format!("([L{alias};)V").as_bytes()));
+            assert!(Replay::mentions_hidden(format!("([L{alias};)V").as_bytes()));
         }
-        assert!(!Prefix::mentions_hidden(b"java/lang/invoke/LambdaForm$MH"));
+        assert!(!Replay::mentions_hidden(b"java/lang/invoke/LambdaForm$MH"));
     }
 
     #[test]
@@ -306,18 +338,85 @@ mod tests {
         let mut prior = prior(Path::new("."));
         let mut row = wave();
         let needed = Ids::from([7, 8]);
-        assert!(Prefix::matches(&row, &needed, 5, 0, &prior));
-        assert!(!Prefix::matches(&row, &needed, 4, 0, &prior));
-        assert!(!Prefix::matches(&row, &needed, 5, 1, &prior));
-        assert!(!Prefix::matches(&row, &Ids::from([7, 9]), 5, 0, &prior));
+        assert!(Replay::matches(&row, &needed, 5, 0, &prior));
+        assert!(!Replay::matches(&row, &needed, 4, 0, &prior));
+        assert!(!Replay::matches(&row, &needed, 5, 1, &prior));
+        assert!(!Replay::matches(&row, &Ids::from([7, 9]), 5, 0, &prior));
         prior.volatile.insert(0);
-        assert!(!Prefix::matches(&row, &needed, 5, 0, &prior));
+        assert!(!Replay::matches(&row, &needed, 5, 0, &prior));
         prior.volatile.clear();
         row.methods.reverse();
-        assert!(!Prefix::matches(&row, &needed, 5, 0, &prior));
+        assert!(!Replay::matches(&row, &needed, 5, 0, &prior));
         row.methods.reverse();
         row.objects[0].members.remove(&7);
-        assert!(!Prefix::matches(&row, &needed, 5, 0, &prior));
+        assert!(!Replay::matches(&row, &needed, 5, 0, &prior));
+    }
+
+    #[test]
+    fn a_changed_wave_does_not_end_same_launch_replay() -> Result<()> {
+        let mut old = prior(Path::new("."));
+        // Use distinct method ids and package positions for each wave.
+        let make = |id: usize| {
+            let mut w = wave();
+            w.methods = vec![method(id)];
+            w.objects[0].members = Ids::from([id]);
+            w
+        };
+        old.packs = (7..13).flat_map(|id| make(id).objects).collect();
+        old.volatile.insert(3);
+        let mut waves: Vec<_> = (7..13).map(make).collect();
+        waves[1].methods[0].class_id = 20;
+        let mut replay = Replay {
+            waves: waves.into_iter(),
+            ..Default::default()
+        };
+        // Hidden class, different frontier and volatile object each require
+        // fresh translation. The next exact frontier can still be restored.
+        for (i, id, reuse) in [
+            (0, 7, true),
+            (1, 8, false),
+            (2, 90, false),
+            (3, 10, false),
+            (4, 11, true),
+        ] {
+            let hit = replay.candidate(20, i, Some(&old), &Ids::from([id]))?;
+            assert_eq!(hit.is_some(), reuse);
+            if let Some(row) = hit {
+                assert_eq!(row.methods[0].id, id);
+                assert_eq!(row.objects[0], old.packs[i]);
+            }
+        }
+        assert!(
+            replay
+                .candidate(20, 4, Some(&old), &Ids::from([12]))?
+                .is_none()
+        );
+        assert!(
+            replay
+                .candidate(20, 5, Some(&old), &Ids::from([12]))?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_source_is_not_treated_as_checked_in_a_later_wave() -> Result<()> {
+        let mut replay = Replay::default();
+        for _ in 0..2 {
+            assert!(!replay.reusable_source(4, || Ok(Replay::mentions_hidden(
+                crate::compiler::client_hidden::alias(2).as_bytes()
+            )))?);
+        }
+        assert!(
+            replay
+                .reusable_source(5, || anyhow::bail!("changed bytes"))
+                .is_err()
+        );
+        assert_eq!(replay.checked_classes(), 0);
+        assert!(replay.reusable_source(6, || Ok(false))?);
+        assert!(replay.reusable_source(6, || panic!("already checked"))?);
+        assert_eq!(replay.checked_classes(), 1);
+        Ok(())
     }
 
     #[test]
@@ -339,19 +438,19 @@ mod tests {
             game_executed: false,
         };
         let digest = write_graph(temp.path(), &graph)?;
-        assert_eq!(Prefix::open(Some(&prior), &next, "ir")?.waves.len(), 0);
+        assert_eq!(Replay::open(Some(&prior), &next, "ir")?.waves.len(), 0);
         prior.proof = Some(Proof {
             scope: scope(),
             key: "first".into(),
             graph: digest,
         });
-        assert_eq!(Prefix::open(Some(&prior), &next, "ir")?.waves.len(), 1);
-        assert!(Prefix::open(Some(&prior), &next, "another").is_err());
+        assert_eq!(Replay::open(Some(&prior), &next, "ir")?.waves.len(), 1);
+        assert!(Replay::open(Some(&prior), &next, "another").is_err());
         let path = temp.path().join("dependencies.zip");
         let mut bytes = fs::read(&path)?;
         bytes[0] ^= 1;
         fs::write(path, bytes)?;
-        assert!(Prefix::open(Some(&prior), &next, "ir").is_err());
+        assert!(Replay::open(Some(&prior), &next, "ir").is_err());
         Ok(())
     }
 

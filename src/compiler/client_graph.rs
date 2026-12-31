@@ -801,7 +801,7 @@ pub(super) fn build(
     let archives = ClassArchives::default();
     let mut packs = Packs::new(dir, crate::parallel::recommended_jobs(), retry.take())?;
     let scope = retry::Scope::read(session, base_key, forms)?;
-    let mut prefix = retry::Prefix::open(packs.previous.as_ref(), &scope, identity)?;
+    let mut replay = retry::Replay::open(packs.previous.as_ref(), &scope, identity)?;
     let mut imports = CallImports::default();
     loop {
         imports.observe(&refs);
@@ -849,7 +849,7 @@ pub(super) fn build(
             break;
         }
         refs.clear();
-        if let Some(wave) = prefix.take(&scope, &packs, session, &archives, &needed)? {
+        if let Some(wave) = replay.take(&scope, &packs, session, &archives, &needed)? {
             packs.restore_wave(&wave, &mut state, &mut refs, sites)?;
             graph.waves.push(wave);
             continue;
@@ -911,12 +911,12 @@ pub(super) fn build(
             packs.reused, packs.next
         );
     }
-    if prefix.count > 0 {
+    if replay.count > 0 {
         eprintln!(
             "BoomAOT: replayed {} dependency waves ({} method records), rechecked {} classes",
-            prefix.count,
-            prefix.methods,
-            prefix.checked_classes()
+            replay.count,
+            replay.methods,
+            replay.checked_classes()
         );
     }
     let mut next = packs.snapshot(graph.waves);
