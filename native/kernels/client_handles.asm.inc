@@ -1,4 +1,4 @@
-; MethodHandleNatives resolution, VM info and field storage queries.
+; MethodHandleNatives resolution, reflection, VM info and field storage queries.
 ; The immutable owner and selector tables describe this linked image only.
 ; One strong reference per resolved declaration. No VM pointer or slot is
 ; injected into a Java object. GC follows the client's quiescent heap model.
@@ -16,6 +16,10 @@ boom_client_member_info PROC
  mov r9d,1
  jmp mh_service
 boom_client_member_info ENDP
+boom_client_member_init PROC
+ mov r9d,5
+ jmp mh_service
+boom_client_member_init ENDP
 
 ; RBX is the current context. Validate heap membership, the normal runtime
 ; row (including array shape), and exact nominal ID before accessing data.
@@ -37,7 +41,15 @@ mh_check PROC PRIVATE FRAME
  jz mh_check_exit
  mov ecx,DWORD PTR [rsp+40]
  cmp ecx,DWORD PTR [rax+16]
+ je mh_check_exact
+ ; The second argument to init is Object. Field and Constructor are
+ ; legitimate reflection carriers with different layouts, still unbound.
+ cmp ecx,@REFLECT_METHOD@
  jne mh_check_bad
+ mov DWORD PTR [rbx],20
+ xor eax,eax
+ jmp mh_check_exit
+mh_check_exact:
  mov rax,QWORD PTR [rsp+32]
  jmp mh_check_exit
 mh_check_bad:
@@ -143,7 +155,8 @@ mh_loader_match ENDP
 ; Locals 48 operation, 52 flags, 56 symbolic owner, 60 caller, 64 key,
 ; 96 row end, 104 method ID, 108 canonical flags, 112 selector,
 ; 120 declaring Class, 128 token cell, 136 saved PC/method, 144 lookup
-; uncertainty, 148 depth, 160..1179 up to 255 parameter type IDs.
+; uncertainty, 148 depth, 152 reflected slot, 156 reflected modifiers,
+; 160..1179 up to 255 parameter type IDs.
 mh_service PROC PRIVATE FRAME
  push rbx
  .pushreg rbx
@@ -177,6 +190,8 @@ mh_service PROC PRIVATE FRAME
  call mh_check
  test rax,rax
  jz mh_stop
+ cmp DWORD PTR [rsp+48],5
+ je mh_reflected
  mov eax,DWORD PTR [rdi+@FLAGS@]
  mov DWORD PTR [rsp+52],eax
  and eax,0F0F0000h
@@ -257,6 +272,41 @@ mh_signature:
  mov DWORD PTR [rsp+64],eax
  mov DWORD PTR [rsp+68],0
  jmp mh_name
+mh_reflected:
+ ; MemberName(Method, boolean) supplies a fresh receiver. Its Java body
+ ; fills name and type after init returns. Do not modify it on failure.
+ mov rax,QWORD PTR [rdi+@CLASS@]
+ or rax,QWORD PTR [rdi+@TOKEN@]
+ or rax,QWORD PTR [rdi+@NAME@]
+ or rax,QWORD PTR [rdi+@SIGNATURE@]
+ jnz mh_unsupported
+ cmp DWORD PTR [rdi+@FLAGS@],0
+ jne mh_unsupported
+ mov rdx,QWORD PTR [rsi+8]
+ test rdx,rdx
+ jz mh_null
+ mov r8d,@REFLECT_METHOD@
+ call mh_check
+ test rax,rax
+ jz mh_stop
+ mov r13,rax
+ mov r8,QWORD PTR [r13+@REFLECT_CLASS@]
+ mov rcx,rbx
+ lea rdx,boom_java_class_pool
+ call boom_java_class_typeid
+ cmp DWORD PTR [rbx],0
+ jne mh_stop
+ cmp eax,@CLASSES@
+ jae mh_unsupported
+ mov DWORD PTR [rsp+56],eax
+ mov DWORD PTR [rsp+60],-1
+ mov eax,DWORD PTR [r13+@REFLECT_SLOT@]
+ mov DWORD PTR [rsp+152],eax
+ mov eax,DWORD PTR [r13+@REFLECT_MODS@]
+ mov DWORD PTR [rsp+156],eax
+ mov r8,QWORD PTR [r13+@REFLECT_RETURN@]
+ mov rdx,QWORD PTR [r13+@REFLECT_PARAMS@]
+ jmp mh_parameter_types
 mh_method_type:
  mov r8d,@TYPE@
  call mh_check
@@ -264,6 +314,7 @@ mh_method_type:
  jz mh_stop
  mov r8,QWORD PTR [rax+@RETURN@]
  mov rdx,QWORD PTR [rax+@PARAMS@]
+mh_parameter_types:
  mov QWORD PTR [rsp+88],rdx
  mov rcx,rbx
  lea rdx,boom_java_class_pool
@@ -300,6 +351,10 @@ mh_arguments:
  jmp mh_arguments
 mh_name:
  mov rdx,QWORD PTR [rdi+@NAME@]
+ cmp DWORD PTR [rsp+48],5
+ jne mh_check_name
+ mov rdx,QWORD PTR [r13+@REFLECT_NAME@]
+mh_check_name:
  test rdx,rdx
  jz mh_nothing
  mov r8d,@STRING@
@@ -327,6 +382,8 @@ mh_name:
  mov DWORD PTR [rsp+144],0
  mov DWORD PTR [rsp+148],0
  mov r14d,DWORD PTR [rsp+56]
+ cmp DWORD PTR [rsp+48],5
+ je mh_owner
  test DWORD PTR [rsp+52],040000h
  jnz mh_owner
  cmp r14d,@HANDLE@
@@ -375,6 +432,8 @@ mh_owner:
  shl rax,5
  lea r12,boom_client_handle_classes
  add r12,rax
+ cmp DWORD PTR [rsp+48],5
+ je mh_rows
  test DWORD PTR [rsp+52],040000h
  jnz mh_field_scan
  mov ecx,DWORD PTR [r12+24]
@@ -411,6 +470,17 @@ mh_scan:
  add rax,r13
  cmp rax,QWORD PTR [rsp+96]
  ja mh_bad
+ ; The classfile slot includes initializers that are absent from these
+ ; pages. Skip unrelated rows, even when their types could not be loaded.
+ cmp DWORD PTR [rsp+48],5
+ jne mh_match_row
+ movzx ecx,WORD PTR [r13+6]
+ cmp ecx,DWORD PTR [rsp+152]
+ jne mh_next_row
+ movzx ecx,WORD PTR [r13+4]
+ cmp ecx,DWORD PTR [rsp+156]
+ jne mh_unsupported
+mh_match_row:
  cmp DWORD PTR [r13+12],@CAPACITY@
  jae mh_unsupported
  mov rcx,r13
@@ -418,10 +488,13 @@ mh_scan:
  call mh_match
  test eax,eax
  jnz mh_found
+mh_next_row:
  mov eax,DWORD PTR [r13]
  add r13,rax
  jmp mh_scan
 mh_parent:
+ cmp DWORD PTR [rsp+48],5
+ je mh_unsupported
  ; Static interface methods are never inherited. Once the class chain
  ; (or the named interface itself) is exhausted, neither a missing method
  ; nor an inherited instance method can satisfy speculative REF_invokeStatic.
@@ -477,6 +550,29 @@ mh_field_found:
  jmp mh_field_kind
 mh_found:
  movzx r15d,WORD PTR [r13+4]
+ cmp DWORD PTR [rsp+48],5
+ jne mh_access
+ ; A reflected method has an exact owner and no symbolic caller. Leave
+ ; signature-polymorphic native declarations to a separate binding.
+ mov eax,r15d
+ and eax,180h
+ cmp eax,180h
+ jne mh_ref_kind
+ cmp r14d,@HANDLE@
+ je mh_unsupported
+ cmp r14d,@VAR_HANDLE@
+ je mh_unsupported
+mh_ref_kind:
+ mov eax,06010000h
+ test r15d,8
+ jnz mh_ref_flags
+ mov eax,05010000h
+ test DWORD PTR [r12+4],200h
+ jz mh_ref_flags
+ mov eax,09010000h
+mh_ref_flags:
+ mov DWORD PTR [rsp+52],eax
+ jmp mh_kind
 mh_access:
  ; Private members require the declaring class or its validated nest.
  ; Protected access additionally admits callers in a subclass.
@@ -595,8 +691,11 @@ mh_token_cell:
  mov rax,QWORD PTR [rdi+@TOKEN@]
  test rax,rax
  jnz mh_existing
+ cmp DWORD PTR [rsp+48],5
+ je mh_load_holder
  cmp DWORD PTR [rsp+48],0
  jne mh_unsupported
+mh_load_holder:
  ; Loading the holder mirror must not run the target class initializer.
  mov rcx,rbx
  lea rdx,boom_java_class_pool
@@ -636,6 +735,10 @@ mh_publish:
  mov QWORD PTR [rdi+@CLASS@],rdx
  mov DWORD PTR [rdi+@FLAGS@],r15d
  mov QWORD PTR [rdi+@TOKEN@],rax
+ cmp DWORD PTR [rsp+48],5
+ jne mh_result
+ xor eax,eax
+ jmp mh_success
  ; Factory.resolve owns the Java resolution field and type-alias check.
 mh_result:
  mov rax,rdi

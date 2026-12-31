@@ -1,7 +1,7 @@
 //! Link the verified client graph for a no-account startup diagnostic.
 //! Missing Java providers get distinct non-returning *stops*. They stay
 //! unresolved for application linking, even when the diagnostic PE runs.
-use super::client_entry::LaunchInputs;
+use super::client_entry::{LOGGING, LaunchInputs, SWITCH};
 use crate::{
     assembly_cache,
     files::{self, FileDigest},
@@ -215,6 +215,21 @@ fn source(
             index + 6
         )?;
     }
+    if let Some([log, switch]) = inputs.initializers {
+        ensure!(
+            log.class != switch.class && log.method != switch.method,
+            "Duplicate diagnostic target"
+        );
+        writeln!(classes, "BOOM_INIT_CHECKS EQU 1")?;
+        for (binding, target) in [("LOG", log), ("SWITCH", switch)] {
+            writeln!(classes, "EXTERN boom_class{}:BYTE", target.class)?;
+            writeln!(
+                classes,
+                "BOOM_{binding}_CLASS TEXTEQU <boom_class{}>",
+                target.class
+            )?;
+        }
+    }
     let mut body = ENTRY
         .replace("@EARLY_CLASSES@", &classes)
         .replace("@EARLY_INIT@", &init)
@@ -341,6 +356,15 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
             imports.insert(format!("boom_class{id}")),
             "Repeated bootstrap initialization"
         );
+    }
+    if let Some(targets) = inputs.initializers {
+        imports.insert("GetEnvironmentVariableA".to_owned());
+        for t in targets {
+            ensure!(
+                imports.insert(format!("boom_class{}", t.class)),
+                "Repeated diagnostic initializer"
+            );
+        }
     }
     imports.insert(format!("boom_t{}", inputs.string_array));
     for id in inputs.phases.iter().chain([&inputs.main]) {
@@ -473,9 +497,9 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
         error,
     ] = words;
     let label = match state {
-        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16) => "unopened",
-        1 if matches!(stage, 1..=5) && matches!(cleanup, 1 | 4 | 5) => "open",
-        2 if matches!(stage, 1..=5) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=9) => {
+        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16 | 19 | 20) => "unopened",
+        1 if matches!(stage, 1..=5 | 19 | 20) && matches!(cleanup, 1 | 4 | 5) => "open",
+        2 if matches!(stage, 1..=5 | 19 | 20) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=9) => {
             ensure!(
                 [entered, exits, exited, joined]
                     .iter()
@@ -487,7 +511,9 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
             );
             "closed"
         }
-        3 if error != 0 && (stage == 16 || matches!(stage, 1..=5) && matches!(cleanup, 4 | 6)) => {
+        3 if error != 0
+            && (stage == 16 || matches!(stage, 1..=5 | 19 | 20) && matches!(cleanup, 4 | 6)) =>
+        {
             "failed"
         }
         _ => anyhow::bail!("Invalid worker lifecycle"),
@@ -569,6 +595,10 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         "module_image"
     } else if stage == 18 {
         "native_memory"
+    } else if stage == 19 {
+        LOGGING
+    } else if stage == 20 {
+        SWITCH
     } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
@@ -603,7 +633,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         _ => anyhow::bail!("Invalid cleanup status"),
     };
     let started = match stage {
-        1..=5 | 16 => 3,
+        1..=5 | 16 | 19 | 20 => 3,
         15 => 1,
         _ => 0,
     };
@@ -612,7 +642,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             && match cleanup {
                 0 | 7 => matches!(lifecycle, 0 | 9 | 15),
                 8 | 9 => !matches!(stage, 0 | 17) && matches!(lifecycle, 0 | 9 | 15),
-                10..=13 => matches!(stage, 1..=16) && matches!(lifecycle, 0 | 9 | 15),
+                10..=13 => matches!(stage, 1..=16 | 19 | 20) && matches!(lifecycle, 0 | 9 | 15),
                 1 => matches!(lifecycle, 1 | 3),
                 2 => lifecycle == 3,
                 3 => matches!(lifecycle, 1 | 7),
@@ -633,6 +663,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
                 88 => stage == 0 || stage == 4 || stage >= 6,
                 89 => stage == 5 && kind == 0 && pending == 0 && cleanup == 0,
                 90 => stage == 2 && phase2 != 0 && kind == 0 && pending == 0,
+                91 => matches!(stage, 19 | 20) && kind == 0 && pending == 0 && cleanup == 0,
                 _ => false,
             },
         "Inconsistent startup diagnostic"
@@ -659,6 +690,10 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             frames.push(Frame { method, pc, class });
         }
     }
+    ensure!(
+        rc != 91 || frames.is_empty(),
+        "Unexpected frames after class initialization"
+    );
     let workers = decode_workers(std::array::from_fn(|_| d.next().unwrap()), stage, cleanup)?;
     let [known, id]: [u32; 2] = std::array::from_fn(|_| d.next().unwrap());
     let exception_type = match (known, id) {
@@ -686,12 +721,13 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     })
 }
 
-fn run(dir: &Path, exe: &Path, missing: &[String]) -> Result<(Stop, Vec<u8>)> {
+fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(Stop, Vec<u8>)> {
     let mut output = tempfile::tempfile_in(dir)?;
     let mut cmd = Command::new(exe);
     hidden(&mut cmd);
     let mut child = cmd
         .current_dir(dir)
+        .env("BOOM_DIAGNOSTIC_ENTRY", selector)
         .env("TEMP", dir)
         .env("TMP", dir)
         .stdout(output.try_clone()?)
@@ -729,11 +765,37 @@ fn run(dir: &Path, exe: &Path, missing: &[String]) -> Result<(Stop, Vec<u8>)> {
     ))
 }
 
+fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan) -> bool {
+    stop.exit == 86
+        && stop.missing == Some(format!("boom_m{}", plan.native.1))
+        && stop.cleanup_error.is_none()
+        && stop.frames.len() >= plan.chain.len()
+        && plan
+            .chain
+            .iter()
+            .zip(&stop.frames)
+            .all(|(&(owner, method), f)| (f.class as usize, f.method as usize) == (owner, method))
+}
+
+fn validate_route(selector: &str, stop: &Stop) -> Result<()> {
+    ensure!(
+        match selector {
+            "M" => !matches!(stop.stage, LOGGING | SWITCH) && stop.exit != 91,
+            "L" => stop.stage == LOGGING,
+            "S" => stop.stage == SWITCH,
+            _ => false,
+        },
+        "Inconsistent client diagnostic entry"
+    );
+    Ok(())
+}
+
 pub(crate) fn launch(
     root: &Path,
     inputs: &LaunchInputs,
     input: &InputLock,
     memory_mib: u32,
+    rebuild_checks: bool,
 ) -> Result<Option<String>> {
     let root = files::absolute(root)?;
     let runtime = Runtime::load(&root)?;
@@ -757,20 +819,11 @@ pub(crate) fn launch(
         files::digest(&module.path)? == module.digest,
         "JDK module image changed"
     );
-    let (stop, trailer) = run(work.path(), &exe, &missing)?;
-    work.close()?;
+    let (stop, trailer) = run(work.path(), &exe, &missing, "M")?;
+    validate_route("M", &stop)?;
     let (plan, sources) = inputs.forms.as_ref().context("Missing client form plan")?;
-    ensure!(!trailer.is_empty(), "No hidden class observation");
-    let eligible = stop.exit == 86
-        && stop.missing == Some(format!("boom_m{}", plan.native.1))
-        && stop.cleanup_error.is_none()
-        && stop.frames.len() >= plan.chain.len()
-        && plan
-            .chain
-            .iter()
-            .zip(&stop.frames)
-            .all(|(&(owner, method), f)| (f.class as usize, f.method as usize) == (owner, method));
-    let forms = super::client_hidden::observe(&trailer, plan, sources, eligible)?;
+    let mut pending = super::client_hidden::Pending::default();
+    let forms = pending.observe(&trailer, plan, sources, can_capture(&stop, plan))?;
     let method = stop
         .missing
         .as_deref()
@@ -785,6 +838,37 @@ pub(crate) fn launch(
                 .context("Unknown startup exception class")
         })
         .transpose()?;
+    let mut checks = Vec::new();
+    if let Some([log, switch]) = inputs.initializers
+        && stop.stage == "Main.main"
+        && stop.exit == 87
+        && stop.cleanup_error.is_none()
+        && exception.is_some_and(|n| n == "joptsimple/MissingRequiredOptionsException")
+    {
+        // Keep Main's real stop. Each extra child starts from a fresh heap
+        // and exits before the application argument array is constructed.
+        for (selector, target) in [("L", log), ("S", switch)] {
+            let dir = tempfile::Builder::new()
+                .prefix("initializer-")
+                .tempdir_in(work.path())?;
+            let (result, bytes) = run(dir.path(), &exe, &missing, selector)?;
+            dir.close()?;
+            validate_route(selector, &result)?;
+            let observation = pending.observe(&bytes, plan, sources, can_capture(&result, plan))?;
+            eprintln!(
+                "BoomAOT: {}.<clinit> exit {}, matched {:#x}, initialized {:#x}, requested {} bytes",
+                result.stage,
+                result.exit,
+                observation.matched,
+                observation.initialized,
+                observation.requested.as_ref().map_or(0, |f| f.size)
+            );
+            checks.push(json!({"target":target,"isolated":true,"main_invoked":false,
+                "completed":result.exit==91,"hidden_forms":observation,"stop":result}));
+        }
+    }
+    work.close()?;
+    let added = pending.publish(sources)?;
     let detail = match stop.exit {
         86 => format!(
             "缺少实现 {}",
@@ -813,20 +897,29 @@ pub(crate) fn launch(
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
         "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
+        "initializer_checks":checks,"hidden_forms_added":added,
         "hidden_forms":forms,"early_classes":inputs.early,"unresolved":missing,"missing_method":method,"exception_class":exception,"stop":stop
     });
     files::write_atomic(
         &folder.join(format!("client-{}.json", inputs.key)),
         &serde_json::to_vec_pretty(&report)?,
     )?;
-    if forms.queued {
+    if forms.queued || (added > 0 && rebuild_checks) {
         // The isolated diagnostic has exited. Only the launcher compiler can
         // extend the image, with a fresh key and a new set of nominal IDs.
-        eprintln!("BoomAOT: preparing a requested JDK LambdaForm");
+        eprintln!("BoomAOT: preparing {added} requested JDK LambdaForm(s)");
         return Ok(None);
     }
+    let extra = if checks.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "另有 {} 次隔离类初始化诊断，新增 {added} 份待编译的 JDK 隐藏类。",
+            checks.len()
+        )
+    };
     Ok(Some(format!(
-        "加载汇编运行时后仍缺 {} 个符号。无账号诊断在 {} 停止，{}。",
+        "加载汇编运行时后仍缺 {} 个符号。无账号诊断在 {} 停止，{}。{extra}",
         missing.len(),
         stop.stage,
         detail
@@ -895,6 +988,7 @@ mod tests {
             early: [101, 102, 103, 104, 105, 106, 107, 108],
             string_array: 9,
             forms: None,
+            initializers: None,
             classes: Default::default(),
         }
     }
@@ -944,6 +1038,64 @@ mod tests {
         assert!(body.contains("call boom_field_map0"));
         let dir = tempfile::tempdir()?;
         assemble_entry(dir.path(), &live, &body, &missing)?;
+        Ok(())
+    }
+
+    #[test]
+    fn initializer_reports_are_never_main_returns() -> Result<()> {
+        let mut wire = [0u8; REPORT_BYTES];
+        for (i, w) in [
+            (0, 0x4D4F4F42u32),
+            (1, 5),
+            (2, 19),
+            (3, 91),
+            (10, 15),
+            (524, 2),
+        ] {
+            wire[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        let log = decode(&wire, 91, &[])?;
+        validate_route("L", &log)?;
+        assert!(validate_route("S", &log).is_err() && validate_route("M", &log).is_err());
+        wire[8] = 20;
+        validate_route("S", &decode(&wire, 91, &[])?)?;
+        wire[8] = 5;
+        assert!(decode(&wire, 91, &[]).is_err());
+        wire[12] = 89;
+        let main = decode(&wire, 89, &[])?;
+        validate_route("M", &main)?;
+        assert!(validate_route("L", &main).is_err());
+        wire[8] = 19;
+        assert!(decode(&wire, 89, &[]).is_err());
+        wire[12] = 91;
+        for index in [20, 32, 44, 60, 524 * 4] {
+            let mut bad = wire;
+            bad[index] = 1;
+            assert!(decode(&bad, 91, &[]).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_initializers_link_only_the_verified_class_records() -> Result<()> {
+        use super::super::client_entry::Initializer;
+        let mut inputs = entry_fixture();
+        inputs.initializers = Some([
+            Initializer {
+                class: 120,
+                method: 14,
+            },
+            Initializer {
+                class: 121,
+                method: 15,
+            },
+        ]);
+        let body = source(&inputs, &[], &["1.21.1".into()], 512)?;
+        let dir = tempfile::tempdir()?;
+        assemble_entry(dir.path(), &inputs, &body, &[])?;
+        inputs.initializers.as_mut().unwrap()[1].class = 120;
+        assert!(source(&inputs, &[], &["1.21.1".into()], 512).is_err());
         Ok(())
     }
 

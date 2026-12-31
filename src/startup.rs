@@ -245,7 +245,26 @@ pub fn play(game_directory: &Path, memory_mib: u32, _auth_file: Option<&Path>) -
     )
 }
 
+/// Development-only extension of play. No login session or alternate client entry.
+pub fn diagnose_initializers(game_directory: &Path, memory_mib: u32, rebuilds: u8) -> Result<()> {
+    play_client(
+        &graphics_startup::project_root()?,
+        game_directory,
+        memory_mib,
+        Some(rebuilds),
+    )
+}
+
 fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result<()> {
+    play_client(root, game_directory, memory_mib, None)
+}
+
+fn play_client(
+    root: &Path,
+    game_directory: &Path,
+    memory_mib: u32,
+    mut checks: Option<u8>,
+) -> Result<()> {
     let mut plan = plan_with_lock(
         root,
         game_directory,
@@ -273,15 +292,19 @@ fn play_with_root(root: &Path, game_directory: &Path, memory_mib: u32) -> Result
             None => InputLock::read(&plan.graphics_preparation.client_lock)?,
         };
         loop {
-            match crate::compiler::client_entry::prepare(root, &input, entry)? {
+            match crate::compiler::client_entry::prepare(root, &input, entry, checks.is_some())? {
                 Some(deps) => {
                     let Some(status) = crate::compiler::client_image::launch(
                         root,
                         &deps.launch,
                         &input,
                         memory_mib,
+                        checks.is_some_and(|n| n > 0),
                     )?
                     else {
+                        if let Some(n) = &mut checks {
+                            *n = n.saturating_sub(1);
+                        }
                         continue;
                     };
                     let count = deps.roots;

@@ -56,7 +56,7 @@ pub(super) const SUPPORT: [&str; 13] = [
     ERRORS[4],
     ERRORS[5],
 ];
-pub(super) const SPECS: [Spec; 6] = [
+pub(super) const SPECS: [Spec; 7] = [
     (OWNER, "registerNatives", "()V", 0x10a, 0),
     (
         OWNER,
@@ -93,15 +93,23 @@ pub(super) const SPECS: [Spec; 6] = [
         0x108,
         5,
     ),
+    (
+        OWNER,
+        "init",
+        "(Ljava/lang/invoke/MemberName;Ljava/lang/Object;)V",
+        0x108,
+        6,
+    ),
 ];
 const POOL: &str = "boom_mhn_bindings_pool";
 const SERVICE: &str = "boom_mhn_bindings_service";
-const EXTERNAL: [&str; 5] = [
+const EXTERNAL: [&str; SPECS.len() - 1] = [
     "boom_client_resolve_method",
     "boom_client_member_info",
     "boom_client_object_field_offset",
     "boom_client_static_field_offset",
     "boom_client_static_field_base",
+    "boom_client_member_init",
 ];
 const HOLDERS: &str = "boom_client_handle_classes";
 const SELECTORS: &str = "boom_client_handle_selectors";
@@ -429,6 +437,8 @@ fn kernel(
     let mn = java(c, MEMBER)?;
     let mt = java(c, METHOD_TYPE)?;
     let resolved = java(c, RESOLVED)?;
+    let reflected = java(c, "java/lang/reflect/Method")?;
+    let method_field = |name, desc| offset(session, reflected, name, desc);
     let string = java(c, STRING)?;
     let long = java(c, LONG)?;
     let mut text = publish(methods)?;
@@ -473,6 +483,19 @@ fn kernel(
         ("RESOLVED", resolved),
         ("MEMBER", mn),
         ("TYPE", mt),
+        ("REFLECT_METHOD", reflected),
+        ("REFLECT_CLASS", method_field("clazz", "Ljava/lang/Class;")?),
+        ("REFLECT_SLOT", method_field("slot", "I")?),
+        ("REFLECT_MODS", method_field("modifiers", "I")?),
+        ("REFLECT_NAME", method_field("name", "Ljava/lang/String;")?),
+        (
+            "REFLECT_RETURN",
+            method_field("returnType", "Ljava/lang/Class;")?,
+        ),
+        (
+            "REFLECT_PARAMS",
+            method_field("parameterTypes", "[Ljava/lang/Class;")?,
+        ),
         ("STRING", string),
         ("THROWABLE", java(c, THROWABLE)?),
         ("OBJECT_ARRAY", array("[Ljava/lang/Object;")?),
@@ -570,14 +593,10 @@ pub(super) fn verify(
             "boom_client_handle_roots",
             "boom_mhn_basic_signature",
             "boom_mhn_basic_signature_invoke_basic",
-            EXTERNAL[0],
-            EXTERNAL[1],
-            EXTERNAL[2],
-            EXTERNAL[3],
-            EXTERNAL[4],
         ]
         .map(str::to_owned),
     );
+    exports.extend(EXTERNAL.map(str::to_owned));
     for (_, name, access) in LINKERS {
         ensure!(
             owners[HANDLE].methods.iter().any(|m| m.name == name
@@ -885,13 +904,19 @@ mod tests {
     #[test]
     fn registration_only_publishes_bound_operations() -> Result<()> {
         let text = publish(&sample())?;
-        assert!(text.contains("MHRG_NATIVE_COUNT EQU 5"));
+        assert!(text.contains("MHRG_NATIVE_COUNT EQU 6"));
+        assert!(text.contains("mhn_name_26 BYTE 'init',0"));
+        assert!(
+            text.contains(
+                "mhn_desc_26 BYTE '(Ljava/lang/invoke/MemberName;Ljava/lang/Object;)V',0"
+            )
+        );
         let magic = text
             .lines()
             .find_map(|l| l.strip_prefix(" cmp DWORD PTR [rcx],"))
             .expect("binding pool validation");
         assert!(text.contains(&format!("{POOL} DWORD {magic},1,128,0")));
-        for (id, handler) in (21..=25).zip(EXTERNAL) {
+        for (id, handler) in (21..=26).zip(EXTERNAL) {
             let route =
                 format!("OFFSET boom_m{id}_native,OFFSET {handler},OFFSET boom_trace_method{id}");
             assert_eq!(text.matches(&route).count(), 2);
@@ -936,7 +961,7 @@ mod tests {
         );
         let (defs, refs) =
             crate::assembly_cache::coff_symbols(&fs::read(path.with_extension("obj"))?)?;
-        for i in 20..=25 {
+        for i in 20..=26 {
             assert!(
                 defs.contains(&format!("boom_m{i}_native"))
                     && refs.contains(&format!("boom_trace_method{i}"))
@@ -948,6 +973,9 @@ mod tests {
             );
         }
         assert!(defs.contains("boom_client_handle_roots") && defs.contains(SERVICE));
+        for symbol in EXTERNAL {
+            assert!(defs.contains(symbol), "missing native handler {symbol}");
+        }
         assert!(
             refs.contains("boom_client_method_pages")
                 && refs.contains(SELECTORS)

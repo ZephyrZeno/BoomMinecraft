@@ -39,6 +39,9 @@ EXTERN boom_provider_thread_bind:PROC
 EXTERN boom_threads_detach:PROC
 EXTERN boom_threads_destroy:PROC
 EXTERN GetCurrentThreadId:PROC
+IFDEF BOOM_INIT_CHECKS
+EXTERN GetEnvironmentVariableA:PROC
+ENDIF
 EXTERN WriteFile:PROC
 EXTERN GetStdHandle:PROC
 EXTERN ExitProcess:PROC
@@ -51,6 +54,9 @@ check_java MACRO
 ENDM
 
 .const
+IFDEF BOOM_INIT_CHECKS
+init_mode_name BYTE "BOOM_DIAGNOSTIC_ENTRY",0
+ENDIF
 @STRINGS@
 .data
 ALIGN 8
@@ -141,6 +147,44 @@ boom_start PROC FRAME
  call boom_m@PHASE3@
  check_java
 
+IFDEF BOOM_INIT_CHECKS
+ ; The compiler launches independent processes from one verified image.
+ ; L and S stop here. Only M constructs arguments and calls Main.main.
+ mov DWORD PTR [receipt+8],19
+ lea rcx,init_mode_name
+ lea rdx,[rsp+32]
+ mov r8d,2
+ call GetEnvironmentVariableA
+ cmp eax,1
+ jne host_error
+ mov al,BYTE PTR [rsp+32]
+ cmp al,'M'
+ je build_main_args
+ cmp al,'L'
+ je check_logging
+ cmp al,'S'
+ jne host_error
+ mov DWORD PTR [receipt+8],20
+ lea rcx,BOOM_SWITCH_CLASS
+ jmp check_initializer
+check_logging:
+ lea rcx,BOOM_LOG_CLASS
+check_initializer:
+ cmp DWORD PTR [rcx+8],0
+ jne host_error
+ mov QWORD PTR [rsp+40],rcx
+ lea rdx,ctx
+ call boom_class_ensure32
+ check_java
+ test eax,eax
+ jnz host_error
+ mov rcx,QWORD PTR [rsp+40]
+ cmp DWORD PTR [rcx+8],2
+ jne host_error
+ mov ecx,91
+ jmp finish
+build_main_args:
+ENDIF
  mov DWORD PTR [receipt+8],4
  mov rcx,boom_heap_ptr
  lea rdx,argc64

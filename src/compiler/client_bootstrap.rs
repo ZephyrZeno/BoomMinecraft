@@ -676,7 +676,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 217);
+        assert_eq!(specs.len(), 218);
         for (owner, name, desc, access, op) in super::super::client_fields::SPECS {
             assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
                 && s.owner == owner
@@ -719,17 +719,21 @@ mod tests {
                 && s.name == name
                 && s.operation == Some(op)));
         }
-        let fields: Vec<_> = specs
+        let handles: Vec<_> = specs
             .iter()
-            .filter(|s| s.group == client_handles::GROUP && s.operation >= Some(3))
+            .filter(|s| s.group == client_handles::GROUP)
             .map(|s| (s.name.as_str(), s.operation))
             .collect();
         assert_eq!(
-            fields,
+            handles,
             [
+                ("registerNatives", Some(0)),
+                ("resolve", Some(1)),
+                ("getMemberVMInfo", Some(2)),
                 ("objectFieldOffset", Some(3)),
                 ("staticFieldOffset", Some(4)),
                 ("staticFieldBase", Some(5)),
+                ("init", Some(6)),
             ]
         );
         assert_eq!(

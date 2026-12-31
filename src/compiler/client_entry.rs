@@ -189,6 +189,70 @@ pub(crate) struct LaunchInputs {
     pub string_array: usize,
     pub(super) forms: Option<(super::client_hidden::Plan, super::client_hidden::Sources)>,
     pub classes: std::collections::BTreeMap<usize, String>,
+    pub(super) initializers: Option<[Initializer; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(super) struct Initializer {
+    pub class: usize,
+    pub method: usize,
+}
+
+pub(super) const LOGGING: &str = "com/mojang/logging/LogUtils";
+pub(super) const SWITCH: &str = "java/lang/runtime/SwitchBootstraps";
+
+// Resolve the two original bootstrap paths against this image. Never accept
+// a class name, nominal number or entry address from the command line.
+fn initializer(
+    store: &Store,
+    lookup: &super::client_lookup::Roots,
+    link: &client_graph::LinkInputs,
+    name: &str,
+    loader: &str,
+    source: &str,
+) -> Result<Initializer> {
+    let slot = super::client_services::slot(loader).context("Unknown loader")?;
+    let binary_name = name.replace('/', ".");
+    let mut ids = lookup
+        .builtin_names
+        .iter()
+        .filter(|(_, (s, n, _))| *s == slot && n == &binary_name);
+    let (&class, (_, _, sha)) = ids.next().context("Missing initializer owner")?;
+    ensure!(ids.next().is_none(), "Ambiguous initializer owner");
+    let shard = store
+        .shards
+        .iter()
+        .find(|s| s.entries.iter().any(|e| e.class_id == class))
+        .context("Missing initializer shard")?;
+    let owners = store.read_matching::<super::batch_catalog::Header>(shard.id, |id| id == class)?;
+    let [header] = owners.as_slice() else {
+        anyhow::bail!("Missing or ambiguous initializer source")
+    };
+    ensure!(
+        header.class_id == class
+            && header.name == name
+            && header.origin.loader == loader
+            && header.origin.source_id == source
+            && header.origin.sha256 == *sha
+            && header.origin.generated.is_none()
+            && header.diagnostic.is_none()
+            && link.defines(&format!("boom_class{class}")),
+        "Different initializer source for {name}"
+    );
+    let mut methods = header.methods.iter().filter(|m| m.name == "<clinit>");
+    let m = methods.next().context("Missing class initializer")?;
+    ensure!(
+        methods.next().is_none()
+            && m.descriptor == "()V"
+            && m.access & 0x508 == 8
+            && m.code_sha256.is_some()
+            && link.defines(&format!("boom_m{}_body", m.id)),
+        "Uncompiled class initializer for {name}"
+    );
+    Ok(Initializer {
+        class,
+        method: m.id,
+    })
 }
 
 fn inspect(
@@ -200,6 +264,7 @@ fn inspect(
     lookup: &super::client_lookup::Roots,
     hit: bool,
     sources: &super::client_hidden::Sources,
+    diagnose_initializers: bool,
 ) -> Result<Prepared> {
     verify(cache, receipt, key, requested)?;
     let code = cache.join(&receipt.generation).join("code");
@@ -245,6 +310,32 @@ fn inspect(
         fs::read_to_string(kernel)? == receipt.forms.kernel(sources)?,
         "Different LambdaForm specialization"
     );
+    let initializers = if diagnose_initializers {
+        let log = initializer(
+            store,
+            lookup,
+            &summary.link,
+            LOGGING,
+            "vanilla-application",
+            "libraries/com/mojang/logging/1.2.7/logging-1.2.7.jar",
+        )?;
+        let switch = initializer(
+            store,
+            lookup,
+            &summary.link,
+            SWITCH,
+            "bootstrap",
+            "jdk:java.base",
+        )?;
+        ensure!(
+            classes.get(&log.class).is_some_and(|s| s == LOGGING)
+                && classes.get(&switch.class).is_some_and(|s| s == SWITCH),
+            "Different initializer runtime identities"
+        );
+        Some([log, switch])
+    } else {
+        None
+    };
     let imports = summary.link.unresolved();
     let launch = LaunchInputs {
         key: key.to_string(),
@@ -256,6 +347,7 @@ fn inspect(
         early: lookup.early,
         string_array,
         forms: Some((receipt.forms.clone(), sources.clone())),
+        initializers,
         classes,
     };
     Ok(Prepared {
@@ -274,6 +366,7 @@ pub(crate) fn prepare(
     root: &Path,
     input: &InputLock,
     entry: &ClientJarEntry,
+    diagnose_initializers: bool,
 ) -> Result<Option<Prepared>> {
     let root = files::absolute(root)?;
     let ir_hint = root.join(".boom/latest-client-translation-ir.txt");
@@ -330,7 +423,15 @@ pub(crate) fn prepare(
         );
         receipt.forms.roots(&mut lookup)?;
         let summary = inspect(
-            &cache, &receipt, &key, &requested, &store, &lookup, true, &sources,
+            &cache,
+            &receipt,
+            &key,
+            &requested,
+            &store,
+            &lookup,
+            true,
+            &sources,
+            diagnose_initializers,
         )?;
         ensure!(
             key == identity(&super::client_hidden::Sources::read(
@@ -435,7 +536,15 @@ pub(crate) fn prepare(
         game_executed: false,
     };
     let summary = inspect(
-        &cache, &receipt, &key, &requested, &store, &lookup, false, &sources,
+        &cache,
+        &receipt,
+        &key,
+        &requested,
+        &store,
+        &lookup,
+        false,
+        &sources,
+        diagnose_initializers,
     )?;
     ensure!(
         key == identity(&super::client_hidden::Sources::read(

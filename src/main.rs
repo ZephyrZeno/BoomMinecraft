@@ -311,6 +311,11 @@ enum Commands {
         auth_file: Option<PathBuf>,
         #[arg(long)]
         dry_run: bool,
+        /// Also check logging and type-switch initialization in isolated, account-free processes.
+        /// Optionally limit automatic rebuilds for newly discovered JDK classes (default 1).
+        #[arg(long, num_args=0..=1, default_missing_value="1", value_name="REBUILDS",
+            value_parser=clap::value_parser!(u8).range(0..=32), conflicts_with_all=["auth_file","dry_run"])]
+        diagnose_initializers: Option<u8>,
     },
     /// Compile eligible static int methods across the locked class set using bounded workers.
     CompileSet {
@@ -808,6 +813,7 @@ fn execute() -> Result<i32> {
             memory_mib,
             auth_file,
             dry_run,
+            diagnose_initializers,
         } => {
             if dry_run {
                 println!(
@@ -816,6 +822,8 @@ fn execute() -> Result<i32> {
                         &game_dir, memory_mib
                     )?)?
                 );
+            } else if let Some(rebuilds) = diagnose_initializers {
+                boom_minecraft::startup::diagnose_initializers(&game_dir, memory_mib, rebuilds)?;
             } else {
                 boom_minecraft::startup::play(&game_dir, memory_mib, auth_file.as_deref())?;
             }

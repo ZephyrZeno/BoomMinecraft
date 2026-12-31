@@ -263,7 +263,10 @@ impl Sources {
             identity.len() == 64 && identity.bytes().all(|b| b.is_ascii_hexdigit()),
             "Invalid client IR identity"
         );
-        let directory = root.join(".boom/cache/client-forms").join(identity);
+        Self::read_directory(root.join(".boom/cache/client-forms").join(identity))
+    }
+
+    fn read_directory(directory: PathBuf) -> Result<Self> {
         let mut result = Self {
             directory,
             bytes: vec![],
@@ -307,7 +310,7 @@ impl Sources {
     pub(super) fn fingerprints(&self) -> Vec<FileDigest> {
         self.bytes.iter().map(|v| files::digest_bytes(v)).collect()
     }
-    pub(super) fn append(&self, bytes: &[u8]) -> Result<()> {
+    fn append(&self, bytes: &[u8]) -> Result<()> {
         parse(bytes)?;
         let i = self.bytes.len();
         ensure!(i < LIMIT, "No free LambdaForm identities");
@@ -570,57 +573,111 @@ pub(super) struct Observation {
     pub requested: Option<FileDigest>,
     pub queued: bool,
 }
-pub(super) fn observe(
-    data: &[u8],
-    plan: &Plan,
-    sources: &Sources,
-    eligible: bool,
-) -> Result<Observation> {
-    let mut result = Observation::default();
-    ensure!(
-        plan.forms == sources.fingerprints(),
-        "Changed hidden source snapshot"
-    );
-    ensure!(
-        data.len() >= TRAILER && &data[..4] == b"FORM",
-        "Invalid class definition trailer"
-    );
-    let word = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
-    let bytes = &data[TRAILER..];
-    result.matched = word(8);
-    result.initialized = word(12);
-    let slots = plan.forms.len();
-    ensure!(
-        slots <= LIMIT
-            && (u64::from(result.matched) >> slots) == 0
-            && result.initialized & !result.matched == 0
-            && bytes.len() == word(4) as usize
-            && bytes.len() <= MAX_CLASS,
-        "Invalid hidden slot usage"
-    );
-    if !bytes.is_empty() {
-        ensure!(eligible, "Unexpected hidden source outside the generator");
-        result.requested = Some(files::digest_bytes(bytes));
-        // Do not admit a repeat unless every byte-identical reservation was
-        // used by a separate definition. A failure must not trigger a loop.
-        if slots < LIMIT
-            && parse(bytes).is_ok()
-            && sources
-                .bytes
-                .iter()
-                .enumerate()
-                .all(|(i, b)| b != bytes || result.matched & (1 << i) != 0)
-        {
-            sources.append(bytes)?;
-            result.queued = true;
+// All child processes share the *same* linked image. A new definition
+// observed in one child must not change a sibling's slot numbering.
+#[derive(Default)]
+pub(super) struct Pending {
+    classes: Vec<Vec<u8>>,
+}
+
+impl Pending {
+    pub(super) fn publish(self, sources: &Sources) -> Result<usize> {
+        let count = self.classes.len();
+        if count == 0 {
+            return Ok(0);
         }
+        fs::create_dir_all(&sources.directory)?;
+        jdk::plain_chain(&sources.directory)?;
+        // Serialize publishers across launcher instances. Windows drops
+        // the reservation on close, including abnormal process exits.
+        #[cfg(windows)]
+        let _reservation = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .share_mode(0)
+                .custom_flags(0x04000000) // FILE_FLAG_DELETE_ON_CLOSE
+                .open(sources.directory.join(".publishing"))
+                .context("Another startup is publishing hidden classes")?
+        };
+        let mut current = Sources::read_directory(sources.directory.clone())?;
+        ensure!(
+            current.bytes == sources.bytes,
+            "Hidden sources changed during startup"
+        );
+        for bytes in self.classes {
+            current.append(&bytes)?;
+            current.bytes.push(bytes);
+        }
+        ensure!(
+            Sources::read_directory(current.directory.clone())?.bytes == current.bytes,
+            "Hidden sources changed during publication"
+        );
+        Ok(count)
     }
-    Ok(result)
+
+    pub(super) fn observe(
+        &mut self,
+        data: &[u8],
+        plan: &Plan,
+        sources: &Sources,
+        eligible: bool,
+    ) -> Result<Observation> {
+        let mut result = Observation::default();
+        ensure!(
+            plan.forms == sources.fingerprints(),
+            "Changed hidden source snapshot"
+        );
+        ensure!(
+            data.len() >= TRAILER && &data[..4] == b"FORM",
+            "Invalid class definition trailer"
+        );
+        let word = |i: usize| u32::from_le_bytes(data[i..i + 4].try_into().unwrap());
+        let bytes = &data[TRAILER..];
+        result.matched = word(8);
+        result.initialized = word(12);
+        let slots = plan.forms.len();
+        ensure!(
+            slots <= LIMIT
+                && (u64::from(result.matched) >> slots) == 0
+                && result.initialized & !result.matched == 0
+                && bytes.len() == word(4) as usize
+                && bytes.len() <= MAX_CLASS,
+            "Invalid hidden slot usage"
+        );
+        if !bytes.is_empty() {
+            ensure!(eligible, "Unexpected hidden source outside the generator");
+            result.requested = Some(files::digest_bytes(bytes));
+            // Do not admit a repeat unless every byte-identical reservation was
+            // used by a separate definition. A failure must not trigger a loop.
+            if slots + self.classes.len() < LIMIT
+                && !self.classes.iter().any(|b| b == bytes)
+                && parse(bytes).is_ok()
+                && sources
+                    .bytes
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| b != bytes || result.matched & (1 << i) != 0)
+            {
+                self.classes.push(bytes.to_vec());
+                result.queued = true;
+            }
+        }
+        Ok(result)
+    }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    fn observe(data: &[u8], plan: &Plan, sources: &Sources, eligible: bool) -> Result<Observation> {
+        let mut pending = Pending::default();
+        let r = pending.observe(data, plan, sources, eligible)?;
+        assert_eq!(pending.publish(sources)?, usize::from(r.queued));
+        Ok(r)
+    }
 
     // Deliberately tiny synthetic class. Retain an unused String that shares
     // the self name's UTF8 entry to check that nominal rebinding is local.
@@ -821,6 +878,43 @@ pub(super) mod tests {
         }
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn sibling_requests_share_a_snapshot_and_publish_only_distinct_sources() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let identity = "a".repeat(64);
+        let sources = Sources::read(dir.path(), &identity)?;
+        let plan = Plan::default();
+        let a = fixture();
+        let mut b = a.clone();
+        // A different valid invoke body returns null instead of its argument.
+        let pos = b.windows(2).position(|s| s == [0x2a, 0xb0]).unwrap();
+        b[pos] = 0x01;
+        let left = trailer(0, 0, &a);
+        let mut pending = Pending::default();
+        assert!(pending.observe(&left, &plan, &sources, true)?.queued);
+        assert!(!pending.observe(&left, &plan, &sources, true)?.queued);
+        assert!(
+            pending
+                .observe(&trailer(1, 1, &a), &plan, &sources, true)
+                .is_err()
+        );
+        assert!(
+            pending
+                .observe(&trailer(0, 0, &b), &plan, &sources, true)?
+                .queued
+        );
+        assert!(!sources.directory.exists());
+        assert_eq!(pending.publish(&sources)?, 2);
+        assert_eq!(
+            Sources::read(dir.path(), &identity)?.bytes,
+            vec![a.clone(), b]
+        );
+        let mut stale = Pending::default();
+        assert!(stale.observe(&left, &plan, &sources, true)?.queued);
+        assert!(stale.publish(&sources).is_err());
+        Ok(())
     }
 
     #[test]
