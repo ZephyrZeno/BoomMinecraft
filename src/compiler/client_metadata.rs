@@ -600,9 +600,10 @@ pub(super) fn build(
         );
     }
     needs.traces.extend(native_frames.keys().copied());
+    let lambdas = sites.calls.lambdas.selected(session, &imports);
     needs
         .classes
-        .extend(sites.calls.lambdas.owners(session, &imports));
+        .extend(lambdas.iter().flat_map(|e| e.classes()));
     needs.classes.extend(sites.calls.concat_owner(session)?);
     needs.classes.extend(sites.calls.records.owner(session)?);
     needs
@@ -834,7 +835,9 @@ pub(super) fn build(
             method.flags |= 128;
         }
     }
-    let process = super::client_process::build(session, dir, &types, &strings, &methods, lookup)?;
+    let domains = super::client_lambdas::bootstrap_domains(session, &lambdas, link)?;
+    let process =
+        super::client_process::build(session, dir, &types, &strings, &methods, lookup, &domains)?;
     let workers = super::client_workers::build(
         catalog,
         dir,

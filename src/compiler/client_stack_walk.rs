@@ -4,6 +4,7 @@
 use super::{
     client_bootstrap::native_declaration,
     client_process::{Field, Spec, java},
+    client_stack_frames as info,
     original_replay::ReplaySession,
     symbolic::{Constant, JavaType},
     translation_ir,
@@ -79,8 +80,10 @@ const FIELDS: [Field; 4] = [
 pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 4]> {
     let mut ids = [0; 4];
     let receiver = java(s.catalog(), FINDER)?;
+    let traverser = java(s.catalog(), info::TRAVERSER)?;
     for (slot, field) in ids.iter_mut().zip(FIELDS) {
         field.receiver_offset(s, receiver)?;
+        field.receiver_offset(s, traverser)?;
         *slot = field.map_id(s)?;
     }
     Ok(ids)
@@ -109,6 +112,8 @@ struct Plan {
     finder: usize,
     virtual_thread: usize,
     classes: usize,
+    traverser: usize,
+    frame_array: usize,
     skip: BTreeSet<usize>,
     fields: [usize; 4],
     first: usize,
@@ -116,7 +121,11 @@ struct Plan {
     callback: usize,
 }
 
-pub(super) fn kernel(s: &ReplaySession<'_>, callback: usize) -> Result<String> {
+pub(super) fn kernel(
+    s: &ReplaySession<'_>,
+    callback: usize,
+    frames: &info::Tables,
+) -> Result<String> {
     let c = s.catalog();
     let factory = java(c, FACTORY)?;
     let buffer = java(c, BUFFER)?;
@@ -141,6 +150,8 @@ pub(super) fn kernel(s: &ReplaySession<'_>, callback: usize) -> Result<String> {
             .array_id(c, "bootstrap", &JavaType::field("[Ljava/lang/Class;")?)?,
         virtual_thread: java(c, "java/lang/BaseVirtualThread")?,
         fields: maps(s)?,
+        traverser: frames.traverser,
+        frame_array: frames.array,
         first: native_declaration(c, 0x420, FIRST)?.method,
         fetch: native_declaration(c, 0x420, FETCH)?.method,
         callback,
@@ -151,6 +162,10 @@ pub(super) fn kernel(s: &ReplaySession<'_>, callback: usize) -> Result<String> {
         &ClassArchives::default(),
         |class, _| {
             if class.class_id == factory {
+                ensure!(
+                    integer(class, "DEFAULT_MODE", 0x1a)? == 0,
+                    "Changed StackWalker default mode"
+                );
                 plan.modes = [
                     integer(class, "FILL_CLASS_REFS_ONLY", 0x1a)?,
                     integer(class, "GET_CALLER_CLASS", 0x1a)?,
@@ -163,7 +178,9 @@ pub(super) fn kernel(s: &ReplaySession<'_>, callback: usize) -> Result<String> {
             Ok(())
         },
     )?;
-    plan.render()
+    let mut text = plan.render()?;
+    text.push_str(&frames.kernel);
+    Ok(text)
 }
 
 impl Plan {
@@ -177,7 +194,9 @@ impl Plan {
             self.skip.contains(&self.walker)
                 && self.skip.contains(&self.finder)
                 && (3..=64).contains(&self.skip.len())
-                && self.walker != self.finder
+                && self.skip.contains(&self.traverser)
+                && BTreeSet::from([self.walker, self.finder, self.traverser]).len() == 3
+                && self.classes != self.frame_array
                 && BTreeSet::from(self.fields).len() == 4
                 && BTreeSet::from([self.first, self.fetch, self.callback]).len() == 3,
             "Invalid StackWalker bindings"
@@ -210,27 +229,32 @@ impl Plan {
                 .collect::<Vec<_>>()
                 .join(",")
         )?;
-        writeln!(
-            text,
-            "ALIGN 8\nPUBLIC {0}\n{0} DWORD 053574350h,1,1,128",
-            SERVICE.0
-        )?;
-        text.push_str(" QWORD OFFSET boom_heap_ptr,OFFSET boom_trace_pool,OFFSET boom_java_class_pool,OFFSET boom_provider_thread_registry\n");
-        writeln!(
-            text,
-            " QWORD OFFSET boom_runtime_type_map,OFFSET boom_t{},OFFSET boom_t{},OFFSET boom_stack_walk_skip_classes\n DWORD {},0",
-            self.walker,
-            self.classes,
-            self.skip.len()
-        )?;
-        for field in self.fields {
-            writeln!(text, " QWORD OFFSET boom_field_map{field}")?;
+        text.push_str("SW_FRAME_INFO EQU 1\n");
+        for (name, array, receiver) in [
+            (SERVICE.0, self.classes, self.finder),
+            ("sw_client_frame_pool", self.frame_array, self.traverser),
+        ] {
+            if name == SERVICE.0 {
+                writeln!(text, "PUBLIC {name}")?;
+            }
+            writeln!(text, "ALIGN 8\n{name} DWORD 053574350h,1,1,128")?;
+            text.push_str(" QWORD OFFSET boom_heap_ptr,OFFSET boom_trace_pool,OFFSET boom_java_class_pool,OFFSET boom_provider_thread_registry\n");
+            writeln!(
+                text,
+                " QWORD OFFSET boom_runtime_type_map,OFFSET boom_t{},OFFSET boom_t{},OFFSET boom_stack_walk_skip_classes\n DWORD {},0",
+                self.walker,
+                array,
+                self.skip.len()
+            )?;
+            for field in self.fields {
+                writeln!(text, " QWORD OFFSET boom_field_map{field}")?;
+            }
+            writeln!(
+                text,
+                " QWORD OFFSET boom_m{},OFFSET boom_t{},OFFSET boom_t{}",
+                self.callback, self.virtual_thread, receiver
+            )?;
         }
-        writeln!(
-            text,
-            " QWORD OFFSET boom_m{},OFFSET boom_t{},OFFSET boom_t{}",
-            self.callback, self.virtual_thread, self.finder
-        )?;
         text.push_str(include_str!(
             "../../native/providers/stack_walk_mode_check.asm.inc"
         ));
@@ -251,6 +275,8 @@ pub(super) fn verify(defs: &BTreeSet<String>, refs: &BTreeSet<String>) -> Result
         SERVICE.1,
         "boom_stack_walk_active_count",
         "boom_stack_walk_counters",
+        info::ROWS,
+        info::TEXT,
     ] {
         ensure!(defs.contains(name), "Missing StackWalker definition {name}");
     }
@@ -260,6 +286,12 @@ pub(super) fn verify(defs: &BTreeSet<String>, refs: &BTreeSet<String>) -> Result
         "boom_threads_current",
         "boom_runtime_type",
         "boom_type_assignable",
+        "boom_client_handle_roots",
+        "boom_client_handle_classes",
+        "boom_java_string_intern",
+        "boom_java_string_intern_pool",
+        info::ROWS,
+        info::TEXT,
     ]) {
         ensure!(refs.contains(name), "Missing StackWalker import {name}");
     }
@@ -279,6 +311,8 @@ mod tests {
             finder: 14,
             virtual_thread: 25,
             classes: 97,
+            traverser: 16,
+            frame_array: 98,
             skip: BTreeSet::from([12, 14, 16, 22]),
             fields: [31, 33, 41, 45],
             first: 80,
@@ -315,6 +349,9 @@ mod tests {
         assert!(body.contains("DWORD 12,14,16,22\n"));
         assert!(body.contains("OFFSET boom_t12,OFFSET boom_t97"));
         assert!(body.contains("OFFSET boom_m51,OFFSET boom_t25,OFFSET boom_t14"));
+        assert!(body.contains("OFFSET boom_m51,OFFSET boom_t25,OFFSET boom_t16"));
+        assert!(body.contains("OFFSET boom_t12,OFFSET boom_t98,"));
+        assert!(body.contains("SW_FRAME_INFO EQU 1"));
         let (module, _, _) = Symbols::new()?.module(&body);
         for id in p.fields {
             assert_eq!(

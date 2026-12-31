@@ -707,6 +707,7 @@ fn access_data(
     s: &ReplaySession<'_>,
     types: &batch_metadata::Summary,
     capacity: usize,
+    lambdas: &[(usize, usize)],
 ) -> Result<String> {
     let c = s.catalog();
     let acc = java(c, CONTEXT)?;
@@ -737,6 +738,17 @@ fn access_data(
     }
     for id in types.omitted_classes.iter().chain(&types.omitted_arrays) {
         bound[*id] = 0;
+    }
+    // An omitted host or generated class must stay unbound. Only inherit
+    // the bootstrap null domain, never a mutable application root.
+    for &(class, host) in lambdas {
+        ensure!(
+            host < class && class < c.nodes.len() && bound[class] == 0,
+            "Invalid lambda domain site"
+        );
+        if !types.omitted_classes.contains(&class) {
+            bound[class] = bound[host];
+        }
     }
     let mut out = String::from(
         ".data\nALIGN 4\nPUBLIC boom_provider_access_domain_bound\nboom_provider_access_domain_bound LABEL DWORD\n",
@@ -830,6 +842,9 @@ fn kernels(body: &mut String) {
     }
 }
 
+// Native bindings, access stack views, code sources, frame rows and UTF-16 text.
+pub(super) const UNITS: usize = 5;
+
 pub(super) fn build(
     s: &ReplaySession<'_>,
     root: &Path,
@@ -837,6 +852,7 @@ pub(super) fn build(
     strings: &batch_literals::Summary,
     frames: &[FrameMethod],
     lookup: &super::client_lookup::Roots,
+    lambdas: &[(usize, usize)],
 ) -> Result<Group> {
     let ids = &lookup.callbacks;
     for (id, &(owner, name, descriptor, access)) in ids.iter().zip(&CALLBACKS) {
@@ -857,12 +873,13 @@ pub(super) fn build(
     }
     let (capacity, table) = views(s, frames, &ids[7..9])?;
     let mut body = process_data(s, canonical_main(strings)?, ids)?;
-    body.push_str(&access_data(s, types, capacity)?);
+    body.push_str(&access_data(s, types, capacity, lambdas)?);
     body.push_str("CLIENT_ACCESS_DOMAINS EQU 1\n");
     kernels(&mut body);
     body.push_str(&client_domains::kernel(s.catalog(), ids)?);
     body.push_str(&super::client_signers::kernel(s, ids)?);
-    body.push_str(&walk::kernel(s, ids[walk::CALLBACK_SLOT])?);
+    let stack = super::client_stack_frames::build(s, types, frames)?;
+    body.push_str(&walk::kernel(s, ids[walk::CALLBACK_SLOT], &stack)?);
     let c = s.catalog();
     let string = java(c, "java/lang/String")?;
     body.push_str(&environment_data(
@@ -942,7 +959,7 @@ pub(super) fn build(
     let dir = root.join(GROUP);
     fs::create_dir(&dir)?;
     let symbols = Symbols::new()?;
-    let units = vec![
+    let units: [_; UNITS] = [
         write_unit(&symbols, &dir.join("0000.asm"), 0, &body, false)?,
         write_unit(&symbols, &dir.join("0001.asm"), 1, &table, false)?,
         write_unit(
@@ -952,6 +969,8 @@ pub(super) fn build(
             &lookup.domains.table()?,
             false,
         )?,
+        write_unit(&symbols, &dir.join("0003.asm"), 3, &stack.rows, false)?,
+        write_unit(&symbols, &dir.join("0004.asm"), 4, &stack.text, false)?,
     ];
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &records)?;
     client_metadata::assemble(&dir, index, units)

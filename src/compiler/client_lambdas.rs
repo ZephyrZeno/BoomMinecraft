@@ -15,7 +15,10 @@ use super::{
     symbolic::Constant,
     translation_ir::{self, Class},
 };
-use crate::{bytecode::ClassArchives, files};
+use crate::{
+    bytecode::{ClassArchives, ClassOrigin},
+    files,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -309,12 +312,78 @@ impl Requests {
             .map(|g| g.entry.clone())
             .collect()
     }
-    pub(super) fn owners(&self, session: &ReplaySession<'_>, imports: &Names) -> Ids {
-        self.selected(session, imports)
-            .iter()
-            .flat_map(Entry::classes)
-            .collect()
+}
+
+// Hidden classes created by other mechanisms have their own binding rules.
+// A generated name or loader alone cannot establish a bootstrap domain.
+fn inherits_bootstrap(host: &ClassOrigin, class: &ClassOrigin, owner: &str, site: u16) -> bool {
+    host.generated.is_none()
+        && host.loader == "bootstrap"
+        && host.source_id.starts_with("jdk:")
+        && host.binary_name == owner.replace('/', ".")
+        && class.loader == host.loader
+        && class.source_id == "boom:lambda-v1"
+        && class.binary_name == format!("{}{}{site:04x}", host.binary_name, lambdas::MARKER)
+        && class.generated.as_deref().is_some_and(|g| {
+            g.generator == "boom-lambda"
+                && g.abi == 1
+                && g.site == site
+                && g.host_loader == host.loader
+                && g.host_class == owner
+                && g.host_source_id == host.source_id
+                && g.host_sha256 == host.sha256
+        })
+}
+
+// Use only sites selected by real imports. The class state generator runs
+// before these objects enter LinkInputs. The factory verifier checks both
+// class states at link time, and here we require all translated bodies.
+pub(super) fn bootstrap_domains(
+    s: &ReplaySession<'_>,
+    entries: &[Entry],
+    link: &LinkInputs,
+) -> Result<Vec<(usize, usize)>> {
+    let c = s.catalog();
+    let mut domains = Vec::new();
+    for e in entries {
+        let host = c
+            .nodes
+            .get(e.caller)
+            .context("Missing lambda domain host")?;
+        if host.origin.loader != "bootstrap" || !host.origin.source_id.starts_with("jdk:") {
+            continue;
+        }
+        let class = c
+            .nodes
+            .get(e.class)
+            .context("Missing lambda domain class")?;
+        let g = s
+            .lambdas
+            .generated(e.class)
+            .context("Missing generated lambda")?;
+        ensure!(
+            &g.entry == e
+                && e.caller < e.class
+                && g.plan.site == e.constant
+                && g.plan.host == host.key.name
+                && g.plan.class_name == class.key.name
+                && g.ir.class_id == e.class
+                && g.ir.origin == class.origin
+                && inherits_bootstrap(&host.origin, &class.origin, &g.plan.host, e.constant)
+                && g.source.bootstrap.owner == OWNER
+                && g.source.bootstrap.name == "metafactory"
+                && g.source.bootstrap.descriptor == lambdas::BOOTSTRAP
+                && g.source.bootstrap.reference_kind == 6
+                && !g.source.bootstrap.interface,
+            "Inconsistent lambda protection domain origin"
+        );
+        if e.methods()
+            .all(|id| link.defines(&format!("boom_m{id}_body")))
+        {
+            domains.push((e.class, e.caller));
+        }
     }
+    Ok(domains)
 }
 
 // A factory is an ordinary Java static entry. Both initialization barriers
@@ -665,6 +734,54 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bootstrap_domain_requires_the_exact_metafactory_host_and_site() {
+        let mut host = ClassOrigin {
+            loader: "bootstrap".into(),
+            binary_name: "java.example.Holder".into(),
+            source_id: "jdk:java.base".into(),
+            jar_entry: "java/example/Holder.class".into(),
+            java_class_major: 65,
+            sha256: "ba".repeat(32),
+            generated: None,
+        };
+        let name = "java/example/Holder";
+        let mut class = ClassOrigin {
+            binary_name: format!("{}{}001f", host.binary_name, lambdas::MARKER),
+            source_id: "boom:lambda-v1".into(),
+            generated: Some(Box::new(crate::bytecode::GeneratedOrigin {
+                generator: "boom-lambda".into(),
+                abi: 1,
+                host_loader: host.loader.clone(),
+                host_class: name.into(),
+                host_source_id: host.source_id.clone(),
+                host_sha256: host.sha256.clone(),
+                site: 31,
+            })),
+            ..host.clone()
+        };
+        assert!(inherits_bootstrap(&host, &class, name, 31));
+        assert!(!inherits_bootstrap(&host, &class, name, 30));
+        assert!(!inherits_bootstrap(&host, &class, "java/other/Holder", 31));
+        for bad in [0, 1, 2, 3, 4] {
+            let mut altered = class.clone();
+            let g = altered.generated.as_mut().unwrap();
+            match bad {
+                0 => g.generator = "hidden-class".into(),
+                1 => g.host_sha256 = "bc".repeat(32),
+                2 => g.host_source_id = "jdk:other".into(),
+                3 => g.abi = 2,
+                _ => altered.generated = None,
+            }
+            assert!(!inherits_bootstrap(&host, &altered, name, 31));
+        }
+        class.loader = "application".into();
+        assert!(!inherits_bootstrap(&host, &class, name, 31));
+        host.loader = class.loader.clone();
+        class.generated.as_mut().unwrap().host_loader = host.loader.clone();
+        assert!(!inherits_bootstrap(&host, &class, name, 31));
+    }
+
     #[test]
     fn lookup_is_confined_to_the_exact_handle() {
         let h = MethodHandle {

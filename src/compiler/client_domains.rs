@@ -178,7 +178,7 @@ impl Plan {
     pub(super) fn verify(&self, group: &Group) -> Result<()> {
         let (expected, _, _) = Symbols::new()?.module(&self.table()?);
         ensure!(
-            group.unit_count() == 3 && group.matches_unit(2, &expected),
+            group.unit_count() == super::client_process::UNITS && group.matches_unit(2, &expected),
             "Changed client code source table"
         );
         Ok(())

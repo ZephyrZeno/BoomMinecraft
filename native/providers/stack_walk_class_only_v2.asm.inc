@@ -10,6 +10,9 @@ SWV2_ERROR_IF_CLEAR MACRO errorKind
  mov DWORD PTR [rbx],errorKind
 already_pending:
 ENDM
+; The client may bind a second SWCP144 for ordinary StackFrameInfo walks.
+; It must have its own exact receiver and array types. Both modes share
+; the same thread checks, opaque cursor namespace and unwind path.
 ; SWCP144/1: constantsAgree8,maxNodes12,heapCell16,trace24,JCLS32,
 ; registryCell40,typeMap48,walkerType56,ClassArrayType64,skipIds72,count80,
 ; threadFMAP88,modeFMAP96,scopeFMAP104,continuationFMAP112,doStackWalk120,
@@ -143,7 +146,8 @@ sw_receiver PROC PRIVATE FRAME
  jne sw_receiver_done
  test rax,rax
  jz sw_receiver_done
- cmp QWORD PTR [rax],SW_SUPPORTED_MODE
+ mov rdx,QWORD PTR [r12+40]
+ cmp QWORD PTR [rax],rdx
  jne sw_receiver_unsupported
  mov rcx,rdi
  mov rdx,rbx
@@ -359,6 +363,20 @@ sw_fill_loop:
  jz sw_fill_end
  test DWORD PTR [rax+4],16
  jnz sw_fill_hidden
+IFDEF SW_FRAME_INFO
+ cmp QWORD PTR [r12+40],0
+ jne sw_fill_caller
+ mov rcx,QWORD PTR [r13+r15*8]
+ call sw_client_frame
+ cmp DWORD PTR [rbx],0
+ jne sw_fill_end
+ cmp QWORD PTR [rbx+16],0
+ jne sw_fill_end
+ test eax,eax
+ jz sw_fill_bad
+ jmp sw_fill_committed
+sw_fill_caller:
+ENDIF
  cmp r15d,DWORD PTR [r12+104]
  jne sw_fill_class
  test DWORD PTR [rax+4],8
@@ -375,6 +393,7 @@ sw_fill_class:
  test rax,rax
  jz sw_fill_bad
  mov QWORD PTR [r13+r15*8],rax
+sw_fill_committed:
  lock inc QWORD PTR [boom_stack_walk_counters+24]
  inc r15d
  dec r14d
@@ -515,6 +534,20 @@ boom_provider_stack_walk_service PROC FRAME
  jne sw_service_zero
  cmp QWORD PTR [rbx+16],0
  jne sw_service_zero
+IFDEF SW_FRAME_INFO
+ lea rax,boom_provider_stack_walk_pool
+ cmp rsi,rax
+ jne sw_service_bad
+ test rdi,rdi
+ jz sw_service_validate
+ lea eax,[r13-1]
+ cmp eax,1
+ ja sw_service_validate
+ cmp QWORD PTR [rdi+8],0
+ jne sw_service_validate
+ lea rsi,sw_client_frame_pool
+sw_service_validate:
+ENDIF
  call sw_valid
  test eax,eax
  jz sw_service_zero
@@ -536,9 +569,15 @@ boom_provider_stack_walk_service PROC FRAME
  movdqu XMMWORD PTR [r12+112],xmm0
  mov QWORD PTR [r12+24],rbx
  mov QWORD PTR [r12+112],rsi
- cmp QWORD PTR [rdi+8],SW_SUPPORTED_MODE
+ mov rax,QWORD PTR [rdi+8]
+IFDEF SW_FRAME_INFO
+ test rax,rax
+ jz sw_service_mode
+ENDIF
+ cmp rax,SW_SUPPORTED_MODE
  jne sw_service_unsupported
- mov QWORD PTR [r12+40],SW_SUPPORTED_MODE
+sw_service_mode:
+ mov QWORD PTR [r12+40],rax
  mov rcx,QWORD PTR [rdi]
  mov QWORD PTR [r12+32],rcx
  call sw_receiver
@@ -730,7 +769,8 @@ sw_service_find_token:
  mov rax,QWORD PTR [r12+56]
  cmp QWORD PTR [rdi+56],rax
  jne sw_service_bad_token
- cmp QWORD PTR [rdi+40],SW_SUPPORTED_MODE
+ mov rax,QWORD PTR [r12+40]
+ cmp QWORD PTR [rdi+40],rax
  jne sw_service_bad_token
  cmp DWORD PTR [rdi+88],0
  jne sw_service_bad_token
