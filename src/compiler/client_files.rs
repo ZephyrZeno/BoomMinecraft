@@ -65,6 +65,35 @@ pub(super) const DESCRIPTOR: Field = Field {
     access: 0x12,
 };
 
+// Both RAF and Inflater may be subclassed. Validate every concrete receiver
+// recorded by the runtime metadata before publishing its field accessor.
+pub(super) fn receiver_rows(s: &ReplaySession<'_>, field: Field) -> Result<(usize, String)> {
+    let catalog = s.catalog();
+    let (id, index) = field.member(catalog)?;
+    let mut rows = String::new();
+    let mut count = 0;
+    for node in &catalog.nodes {
+        if node.access & 0x8000 != 0 || node.hierarchy_error.is_some() {
+            continue;
+        }
+        if s.layouts()[node.id].candidate.as_ref().is_some_and(|obj| {
+            obj.fields
+                .iter()
+                .any(|f| f.member.owner == id && f.member.index == index)
+        }) {
+            writeln!(
+                rows,
+                " DWORD {},{}",
+                node.id,
+                field.receiver_offset(s, node.id)?
+            )?;
+            count += 1;
+        }
+    }
+    ensure!(count > 0, "Missing native field receiver table");
+    Ok((count, rows))
+}
+
 fn registration(s: &ReplaySession<'_>, uf: &fields::Summary) -> Result<String> {
     let catalog = s.catalog();
     let (id, index) = DESCRIPTOR.member(catalog)?;
@@ -84,29 +113,7 @@ fn registration(s: &ReplaySession<'_>, uf: &fields::Summary) -> Result<String> {
             && fd < uf.type_capacity,
         "Incompatible file descriptor registration metadata"
     );
-    // RandomAccessFile is not final. Match all receivers emitted by the
-    // runtime type table, including JDK subclasses with inherited fd.
-    let mut rows = String::new();
-    let mut count = 0;
-    for node in &catalog.nodes {
-        if node.access & 0x8000 != 0 || node.hierarchy_error.is_some() {
-            continue;
-        }
-        if s.layouts()[node.id].candidate.as_ref().is_some_and(|obj| {
-            obj.fields
-                .iter()
-                .any(|f| f.member.owner == id && f.member.index == index)
-        }) {
-            writeln!(
-                rows,
-                " DWORD {},{}",
-                node.id,
-                DESCRIPTOR.receiver_offset(s, node.id)?
-            )?;
-            count += 1;
-        }
-    }
-    ensure!(count > 0, "Missing file descriptor receiver table");
+    let (count, rows) = receiver_rows(s, DESCRIPTOR)?;
     let mut out = String::new();
     for (name, value) in [
         ("CLASS_COUNT", 1),
@@ -158,7 +165,7 @@ boom_random_access_file_stream_pool DWORD 05346504Ch,1
 
 // In Context32 the pending Throwable is at +16. The final QWORD may
 // contain execution metadata even during successful file operations.
-fn context_kernel(src: &str, expected: usize) -> Result<String> {
+pub(super) fn context_kernel(src: &str, expected: usize) -> Result<String> {
     const OLD: &str = " cmp QWORD PTR [rbx+24],0\n";
     let mut code = src.replace("\r\n", "\n");
     ensure!(

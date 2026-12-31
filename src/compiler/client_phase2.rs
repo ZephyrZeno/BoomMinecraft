@@ -11,7 +11,7 @@ use super::{
     client_metadata::{self, Group},
     client_modules as modules, client_nio as nio, client_perf as perf,
     client_process::{CALLBACKS, Field, java},
-    client_winpaths as paths,
+    client_winpaths as paths, client_zip as zip,
     original_replay::ReplaySession,
 };
 use anyhow::{Context, Result, ensure};
@@ -251,13 +251,19 @@ const UNNAMED: Field = Field {
 
 pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'static str, u16, u32)>
 {
-    SPECS.into_iter().chain(files::SPECS).chain(perf::SPECS)
+    SPECS
+        .into_iter()
+        .chain(files::SPECS)
+        .chain(perf::SPECS)
+        .chain(zip::SPECS)
 }
 
-pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 4]> {
+pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 6]> {
     Ok([
         PATH.map_id(s)?,
         files::DESCRIPTOR.map_id(s)?,
+        zip::CONSUMED[0].map_id(s)?,
+        zip::CONSUMED[1].map_id(s)?,
         loader::REFERENT.map_id(s)?,
         modules::UNNAMED.map_id(s)?,
     ])
@@ -268,7 +274,7 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
-                files::RAF | files::INPUT => 0x21,
+                files::RAF | files::INPUT | zip::INFLATER | zip::CRC | zip::ADLER => 0x21,
                 files::FD | perf::OWNER => 0x31,
                 image::BUFFER | nio::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
@@ -395,6 +401,10 @@ pub(super) fn build(
     body.push_str(&nio::emit(session, unsafe_fields, callbacks[27])?);
     body.push_str(&files::emit(session, unsafe_fields, callbacks)?);
     body.push_str(&perf::emit(session, methods, callbacks)?);
+    body.push_str(&zip::emit(session, unsafe_fields, callbacks)?);
+    let inflater = java(session.catalog(), zip::INFLATER)?;
+    let crc = java(session.catalog(), zip::CRC)?;
+    let adler = java(session.catalog(), zip::ADLER)?;
     let counters = java(session.catalog(), perf::OWNER)?;
     let dispatcher = java(session.catalog(), nio::OWNER)?;
     let raf = java(session.catalog(), files::RAF)?;
@@ -415,6 +425,9 @@ pub(super) fn build(
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
+            "initIDs" if m.class_id == inflater => zip::IDS,
+            _ if m.class_id == inflater => zip::SERVICE,
+            _ if m.class_id == crc || m.class_id == adler => zip::CHECKSUM,
             _ if m.class_id == counters => perf::SERVICE,
             "initIDs" if m.class_id == raf => files::IDS,
             _ if m.class_id == raf => files::RANDOM,
@@ -486,6 +499,9 @@ pub(super) fn verify(
         files::RANDOM,
         files::READER,
         perf::SERVICE,
+        zip::IDS,
+        zip::SERVICE,
+        zip::CHECKSUM,
         loader::ASSERTIONS,
         loader::REFERENTS,
         paths::TRACE,
@@ -504,6 +520,7 @@ pub(super) fn verify(
     nio::verify(defs, refs, owners, ids[27])?;
     files::verify(defs, refs, owners, ids)?;
     perf::verify(defs, refs, owners, ids)?;
+    zip::verify(defs, refs, owners, ids)?;
     for api in paths::IMPORTS {
         ensure!(refs.contains(*api), "Missing Windows metadata API {api}");
     }

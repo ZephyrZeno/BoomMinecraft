@@ -1,7 +1,13 @@
-; Source-bound normal Inflater array subset over INFL256/2 RW owner.
+; Source-bound Inflater over INFL256/2 RW owner.
 ; The owner is the sole native allocator. Every decoder borrow is released
 ; before Java callbacks, field writes or return. No private handle is a pointer.
-; Dictionary/direct-buffer methods remain explicit Context20 boundaries.
+; CLIENT_ZIP adds direct, mixed and dictionary input through checked spans.
+; The standalone array profile keeps its original Context20 boundaries.
+IFDEF CLIENT_ZIP
+IFR_STACK EQU 424
+ELSE
+IFR_STACK EQU 280
+ENDIF
 .const
 ifr_bad_header_check WORD 105,110,99,111,114,114,101,99,116,32,104,101,97,100,101,114,32,99,104,101,99,107
 ifr_bad_block_type WORD 105,110,118,97,108,105,100,32,98,108,111,99,107,32,116,121,112,101
@@ -31,6 +37,14 @@ ifr_throw PROC PRIVATE FRAME
  mov rsi,rdx
  mov r12d,r8d
  mov edi,r9d
+IFDEF CLIENT_ZIP
+ cmp r12d,3
+ jne ifrt_standard
+ ; An invalid dictionary has no native message.
+ mov QWORD PTR [rsp+40],0
+ jmp ifrt_class
+ifrt_standard:
+ENDIF
  cmp r12d,2
  ja ifrt_done
  lea r8,ifr_bad_data
@@ -70,6 +84,7 @@ ifrt_message:
  test rax,rax
  jz ifrt_done
  mov QWORD PTR [rsp+40],rax
+ifrt_class:
  imul edi,r12d,24
  lea rbp,ifr_errors
  add rbp,rdi
@@ -125,8 +140,8 @@ boom_provider_inflater_service PROC FRAME
  .pushreg r14
  push r15
  .pushreg r15
- sub rsp,280
- .allocstack 280
+ sub rsp,IFR_STACK
+ .allocstack IFR_STACK
  .endprolog
  ; Stack: decoderJob96@32,Borrow64@128,fieldPtrs@192/200,
  ; slices@208/216/224/232,decoderStatus240,handleOut248.
@@ -135,6 +150,12 @@ boom_provider_inflater_service PROC FRAME
  mov rsi,r8
  mov r12d,r9d
  xor r15d,r15d
+IFDEF CLIENT_ZIP
+ ; Pair of Span64 records and tags at 264,344. Only the tags are
+ ; inspected on paths which never request the corresponding range.
+ mov DWORD PTR [rsp+328],0
+ mov DWORD PTR [rsp+408],0
+ENDIF
  test rbx,rbx
  jz ifrs_done
  cmp DWORD PTR [rbx],0
@@ -163,14 +184,20 @@ boom_provider_inflater_service PROC FRAME
  jb ifrs_bad
  cmp r12d,10
  ja ifrs_bad
+IFNDEF CLIENT_ZIP
  cmp r12d,5
  ja ifrs_unsupported
+ENDIF
  test rdi,rdi
  jz ifrs_bad
  cmp r12d,1
  je ifrs_init
  cmp r12d,5
+IFDEF CLIENT_ZIP
+ jae ifrs_ranges
+ELSE
  je ifrs_arrays
+ENDIF
  mov r14,QWORD PTR [rdi]
  cmp r12d,4
  je ifrs_end
@@ -197,6 +224,24 @@ ifrs_end:
  jnz ifrs_owner_error
  jmp ifrs_done
 
+IFDEF CLIENT_ZIP
+ifrs_ranges:
+ ; The two setDictionary variants are static, with no receiver slot.
+ cmp r12d,6
+ je ifrs_dict_input
+ cmp r12d,7
+ jne ifrs_arrays
+ifrs_dict_input:
+ mov r14,QWORD PTR [rdi]
+ lea rcx,[rdi+8]
+ lea edx,[r12-6]
+ lea r8,[rsp+264]
+ mov r9d,1
+ call zip_range
+ test eax,eax
+ jnz ifrs_bad
+ jmp ifrs_acquire
+ENDIF
 ifrs_arrays:
  ; Two cached source FMAPPROCs are consumed, not bypassed with offsets.
  mov rcx,QWORD PTR [rsi+8]
@@ -217,6 +262,44 @@ ifrs_arrays:
  test rax,rax
  jz ifrs_done
  mov QWORD PTR [rsp+200],rax
+IFDEF CLIENT_ZIP
+ ; Heap input occupies three slots, direct input two.
+ lea rcx,[rdi+16]
+ xor edx,edx
+ cmp r12d,9
+ setae dl
+ lea r8,[rsp+264]
+ mov r9d,1
+ call zip_range
+ test eax,eax
+ jnz ifrs_bad
+ lea rcx,[rdi+40]
+ cmp r12d,9
+ jb ifrs_output
+ sub rcx,8
+ifrs_output:
+ xor edx,edx
+ cmp r12d,8
+ je ifrs_out_direct
+ cmp r12d,10
+ jne ifrs_out_ready
+ifrs_out_direct:
+ inc edx
+ifrs_out_ready:
+ lea r8,[rsp+344]
+ mov r9d,2
+ call zip_range
+ test eax,eax
+ jnz ifrs_bad
+ mov rax,QWORD PTR [rsp+272]
+ mov QWORD PTR [rsp+208],rax
+ mov rcx,QWORD PTR [rsp+280]
+ mov QWORD PTR [rsp+224],rcx
+ mov rax,QWORD PTR [rsp+352]
+ mov QWORD PTR [rsp+216],rax
+ mov rcx,QWORD PTR [rsp+360]
+ mov QWORD PTR [rsp+232],rcx
+ELSE
  ; Heap validation checks the whole trusted header before byte[] tag reads.
  mov rcx,QWORD PTR [rsi+8]
  mov rcx,QWORD PTR [rcx]
@@ -268,6 +351,7 @@ ifrs_arrays:
  add rax,rdx
  mov QWORD PTR [rsp+216],rax
  mov QWORD PTR [rsp+232],rcx
+ENDIF
  test rcx,rcx
  jz ifrs_arrays_ready
  mov r8,QWORD PTR [rsp+224]
@@ -303,6 +387,27 @@ ifrs_zero_borrow:
  je ifrs_adler
  cmp r12d,3
  je ifrs_reset
+IFDEF CLIENT_ZIP
+ cmp r12d,6
+ je ifrs_set_dict
+ cmp r12d,7
+ jne ifrs_decode
+ifrs_set_dict:
+ mov ecx,DWORD PTR [r13+24]
+ mov rdx,rbp
+ mov r8,QWORD PTR [rsp+272]
+ mov r9d,DWORD PTR [rsp+280]
+ call zip_dictionary
+ test eax,eax
+ jz ifrs_release_return
+ lea rcx,[rsp+128]
+ call boom_inflater_owner_release
+ test eax,eax
+ jnz ifrs_release_failure
+ mov r8d,3
+ jmp ifrs_throw
+ifrs_decode:
+ENDIF
  ; Both caller ranges and real node lease are now valid. No END_INPUT flag.
  xor eax,eax
  lea r10,[rsp+32]
@@ -440,6 +545,12 @@ ifrs_oom:
 ifrs_internal:
  mov r8d,2
 ifrs_throw:
+IFDEF CLIENT_ZIP
+ lea rcx,[rsp+264]
+ call zip_drop_pair
+ test eax,eax
+ jnz ifrs_release_failure
+ENDIF
  xor r15d,r15d
  mov rcx,rbx
  mov rdx,rsi
@@ -453,8 +564,18 @@ ifrs_bad:
 ifrs_zero:
  xor r15d,r15d
 ifrs_done:
+IFDEF CLIENT_ZIP
+ mov eax,DWORD PTR [rsp+328]
+ or eax,DWORD PTR [rsp+408]
+ jz ifrs_return
+ lea rcx,[rsp+264]
+ call zip_drop_pair
+ test eax,eax
+ jnz ifrs_release_failure
+ifrs_return:
+ENDIF
  mov rax,r15
- add rsp,280
+ add rsp,IFR_STACK
  pop r15
  pop r14
  pop r13

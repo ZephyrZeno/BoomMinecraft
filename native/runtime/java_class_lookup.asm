@@ -179,8 +179,9 @@ jfn_string_ready:
  test eax,eax
  jz jfn_bad
  mov rcx,QWORD PTR [r12+16]
- mov rdx,QWORD PTR [rsi+112]
- mov r8,QWORD PTR [rsi+40]
+ ; runtime_instanceof takes the runtime type map before the target ClassLoader type.
+ mov rdx,QWORD PTR [rsi+40]
+ mov r8,QWORD PTR [rsi+112]
  mov r9,rbx
  call boom_runtime_instanceof
  test eax,eax

@@ -71,6 +71,7 @@ mod client_streams;
 mod client_switch;
 mod client_unsafe;
 mod client_winpaths;
+mod client_zip;
 mod client_workers;
 pub mod concat;
 pub mod constructor_entries;

@@ -61,6 +61,11 @@ boom_client_memory_open PROC FRAME
  jnz cmo_return
  lea rcx,client_memory_owner
  call boom_perf_owner_open
+ test eax,eax
+ jnz cmo_return
+ lea rcx,boom_provider_inflater_pool
+ lea rdx,client_memory_owner
+ call boom_inflater_owner_open
 cmo_return:
  add rsp,40
  ret
@@ -77,6 +82,12 @@ boom_client_memory_close PROC FRAME
  je cmc_return
  ; Stop new file queries and release both borrowed spans before closing.
  call boom_windows_nio_attributes_drain
+ test eax,eax
+ jnz cmc_return
+ ; Native ZIP streams hold allocations in this same owner. Return their
+ ; final leases and free the decoder state before closing the allocator.
+ lea rcx,boom_provider_inflater_pool
+ call boom_inflater_owner_close
  test eax,eax
  jnz cmc_return
  call boom_perf_owner_close

@@ -134,6 +134,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
             || super::client_jimage::IMPORTS.contains(&name.as_str())
             || super::client_files::IMPORTS.contains(&name.as_str())
             || super::client_perf::IMPORTS.contains(&name.as_str())
+            || super::client_zip::IMPORTS.contains(&name.as_str())
             || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
         {
             continue;
@@ -852,6 +853,7 @@ mod tests {
             "WriteFile",
             "GetFileType",
             "SetEndOfFile",
+            "TryAcquireSRWLockExclusive",
             "GetCurrentThreadId",
             "boom_m55_body",
             "boom_batch_call_1_5_182",

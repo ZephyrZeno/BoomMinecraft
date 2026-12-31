@@ -658,7 +658,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 195);
+        assert_eq!(specs.len(), 212);
         for (owner, name, op) in [
             (super::super::client_jimage::BUFFER, "getNativeMap", 0),
             ("java/lang/System", "mapLibraryName", 0),
@@ -671,6 +671,13 @@ mod tests {
             (super::super::client_files::RAF, "setLength0", 8),
             (super::super::client_files::INPUT, "readBytes", 2),
             (super::super::client_files::FD, "close0", 7),
+            (
+                super::super::client_zip::INFLATER,
+                "inflateBufferBuffer",
+                10,
+            ),
+            (super::super::client_zip::CRC, "updateBytes0", 1),
+            (super::super::client_zip::ADLER, "updateByteBuffer", 5),
             (super::super::client_perf::OWNER, "createLong", 3),
             (super::super::client_perf::OWNER, "highResFrequency", 6),
             (UNSAFE, "allocateMemory0", 0),

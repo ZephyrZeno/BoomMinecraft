@@ -72,7 +72,7 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 10] = [
 // Slots 25 and 26 construct a module image buffer and a linkage error.
 // Slots 27 to 30 construct file exceptions via the original Java methods.
 // Slots 31 to 33 construct performance buffers and their exceptions.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 34] = [
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 36] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -192,6 +192,18 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 34] = [
     ),
     (super::client_modules::ERRORS[1], "<init>", "()V", 1),
     (super::client_perf::OOM, "<init>", "()V", 1),
+    (
+        super::client_zip::FORMAT,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
+    (
+        super::client_perf::OOM,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        1,
+    ),
 ];
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {

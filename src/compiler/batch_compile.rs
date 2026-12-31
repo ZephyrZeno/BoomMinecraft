@@ -179,7 +179,9 @@ impl Symbols {
             definitions: Regex::new(
                 r"(?m)^\s*(boom_[A-Za-z0-9_]+)(?::|\s+(?:PROC|LABEL|QWORD|DWORD|WORD|BYTE)\b)",
             )?,
-            procedures: Regex::new(r"(?m)^\s*(boom_[A-Za-z0-9_]+)\s+PROC\b")?,
+            procedures: Regex::new(
+                r"(?m)^\s*(boom_[A-Za-z0-9_]+)[ \t]+PROC\b(?:[ \t]+(?i:(PRIVATE))\b)?",
+            )?,
             calls: Regex::new(r"(?m)^\s*(?:call|jmp)\s+(boom_[A-Za-z0-9_]+)\b")?,
         })
     }
@@ -192,6 +194,8 @@ impl Symbols {
         let procedures = self
             .procedures
             .captures_iter(body)
+            // PRIVATE helpers are defined in this unit but cannot be exported by MASM.
+            .filter(|c| c.get(2).is_none())
             .map(|c| c[1].to_string())
             .collect::<BTreeSet<_>>();
         let calls = self
@@ -915,6 +919,19 @@ mod tests {
         let lowered = context32_initialization_calls(&legacy);
         assert!(lowered.contains("call boom_class_ensure32\n"));
         assert!(!lowered.contains("boom_class_ensure3232"));
+    }
+
+    #[test]
+    fn private_procedures_are_local_definitions_even_with_a_frame() {
+        let body = "boom_api PROC FRAME\n call boom_ds_bits\n call boom_ds_build\n call boom_other\n ret\nboom_api ENDP\n\
+                    boom_ds_bits PROC PRIVATE\n ret\nboom_ds_bits ENDP\n\
+                    boom_ds_build PROC PRIVATE FRAME\n ret\nboom_ds_build ENDP\n";
+        let (module, procs, data) = Symbols::new().unwrap().module(body);
+        assert_eq!((procs, data), (1, 0));
+        assert!(module.contains("PUBLIC boom_api\n"));
+        assert!(module.contains("EXTERN boom_other:PROC\n"));
+        assert!(!module.contains("PUBLIC boom_ds_"));
+        assert!(!module.contains("EXTERN boom_ds_"));
     }
 
     #[test]
