@@ -86,6 +86,104 @@ pub(super) fn data_map(c: &Catalog) -> Result<usize> {
         + slot)
 }
 
+// A direct form is a forwarding adapter. In particular invokeStaticInit
+// must run the JDK initialization barrier before exposing the MemberName.
+// Keep the bytecode intact and prove the forwarding contract before a
+// runtime request can become an input to the next automatic build.
+fn direct_form(class: &ClassFile) -> Result<()> {
+    use super::symbolic::{Instruction, MethodType, Operand, decode_stream};
+    const MEMBER: &str = "java/lang/invoke/MemberName";
+    let method = &class.methods[0];
+    let (link, instance) = match method.name.as_str() {
+        "invokeStatic" | "invokeStaticInit" => ("linkToStatic", false),
+        "invokeSpecial" => ("linkToSpecial", true),
+        "invokeVirtual" => ("linkToVirtual", true),
+        "invokeInterface" => ("linkToInterface", true),
+        _ => anyhow::bail!("Unknown direct LambdaForm"),
+    };
+    let getter = if method.name == "invokeStaticInit" {
+        "internalMemberNameEnsureInit"
+    } else {
+        "internalMemberName"
+    };
+    let code = method.code.as_ref().context("No direct form code")?;
+    let sig = MethodType::parse(&method.descriptor)?;
+    let object = JavaType::Object("java/lang/Object".into());
+    let slots = sig.parameter_slots();
+    ensure!(
+        sig.parameters.first() == Some(&object)
+            && (!instance || sig.parameters.get(1) == Some(&object))
+            && usize::from(code.max_locals) > slots
+            && usize::from(code.max_stack) >= slots.max(sig.result.slots())
+            && code.handlers.is_empty(),
+        "Invalid direct form signature or frame"
+    );
+    let instructions = decode_stream(&code.bytes)?;
+    let [handle, get, save, args @ .., load, cast, call, ret] = instructions.as_slice() else {
+        anyhow::bail!("Incomplete direct form")
+    };
+    // Short, indexed and wide encodings must all address the same locals.
+    let local = |op: &Instruction, base: u8, short: u8, index: usize| {
+        let opcode = op.effective_opcode();
+        (opcode == base || (short..short + 4).contains(&opcode))
+            && op.operand == Operand::Local(index as u16)
+    };
+    ensure!(
+        local(handle, 0x19, 0x2a, 0)
+            && get.opcode == 0xb8
+            && local(save, 0x3a, 0x4b, slots)
+            && args.len() + 1 == sig.parameters.len()
+            && local(load, 0x19, 0x2a, slots)
+            && cast.opcode == 0xc0
+            && class.constant_class(cast.constant().context("Missing direct cast")?)? == MEMBER
+            && call.opcode == 0xb8,
+        "Invalid direct form forwarding sequence"
+    );
+    let (owner, name, desc) =
+        class.method_reference(get.constant().context("No member lookup")?)?;
+    ensure!(
+        owner == "java/lang/invoke/DirectMethodHandle"
+            && name == getter
+            && desc == "(Ljava/lang/Object;)Ljava/lang/Object;",
+        "Different direct form initialization protocol"
+    );
+    // JDK basic signatures reduce subword primitives to int and any
+    // reference to Object. Long and double consume two local slots.
+    let kind = |ty: &JavaType| -> Result<u8> {
+        Ok(match ty {
+            JavaType::Int => 0,
+            JavaType::Long => 1,
+            JavaType::Float => 2,
+            JavaType::Double => 3,
+            v if *v == object => 4,
+            JavaType::Void => 5,
+            _ => anyhow::bail!("Non-basic direct form type"),
+        })
+    };
+    let mut index = 1;
+    for (op, ty) in args.iter().zip(&sig.parameters[1..]) {
+        let k = kind(ty)?;
+        ensure!(
+            local(op, 0x15 + k, 0x1a + 4 * k, index),
+            "Wrong direct form argument at local {index}"
+        );
+        index += ty.slots();
+    }
+    let (owner, name, desc) =
+        class.method_reference(call.constant().context("No direct linker")?)?;
+    let mut forwarded = MethodType::parse(&desc)?;
+    ensure!(
+        owner == "java/lang/invoke/MethodHandle"
+            && name == link
+            && forwarded.parameters.pop() == Some(JavaType::Object(MEMBER.into()))
+            && forwarded.parameters == sig.parameters[1..]
+            && forwarded.result == sig.result
+            && ret.opcode == 0xac + kind(&sig.result)?,
+        "Different direct form linker or result"
+    );
+    Ok(())
+}
+
 // The profile owns one LambdaForm class-data constant and its original
 // initializer. Reject alternate initialization protocols before reserving IDs.
 fn parse(bytes: &[u8]) -> Result<ClassFile> {
@@ -119,20 +217,22 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
             && f.constant_value.is_none()
             && m.access == 8
             && m.code.is_some()
-            && matches!(
-                m.name.as_str(),
-                "invoke" | "invokeSpecial" | "invokeStatic" | "invokeVirtual" | "invokeInterface"
-            )
             && init.name == "<clinit>"
             && init.descriptor == "()V"
             && init.access == 8,
         "Unsupported LambdaForm members"
     );
-    let code = &init
-        .code
-        .as_ref()
-        .context("No LambdaForm initializer")?
-        .bytes;
+    if class.name == "java/lang/invoke/LambdaForm$DMH" {
+        direct_form(&class)?;
+    } else {
+        ensure!(m.name == "invoke", "Different LambdaForm entry");
+    }
+    let init_code = init.code.as_ref().context("No LambdaForm initializer")?;
+    ensure!(
+        init_code.handlers.is_empty(),
+        "Unexpected class-data handler"
+    );
+    let code = &init_code.bytes;
     let [0x12, this, 0xb8, a, b, 0xc0, c, d, 0xb3, e, g, 0xb1] = code.as_slice() else {
         anyhow::bail!("Unsupported LambdaForm initializer")
     };
@@ -580,6 +680,138 @@ pub(super) mod tests {
         }
         words(&mut v, &[0]);
         v
+    }
+
+    // The synthetic form forwards (long, double, Object) and returns int.
+    // The stored MemberName must follow both category-two local variables.
+    fn direct_fixture(name: &str, getter: &str, linker: &str, sig: &str, body: &[u8]) -> Vec<u8> {
+        let mut bytes = fixture();
+        let mut pos = 10;
+        for id in 1..=13 {
+            let n = u16::from_be_bytes([bytes[pos + 1], bytes[pos + 2]]) as usize;
+            let text = match id {
+                1 => "java/lang/invoke/LambdaForm$DMH",
+                9 => name,
+                10 => "(Ljava/lang/Object;JDLjava/lang/Object;)I",
+                _ => {
+                    pos += 3 + n;
+                    continue;
+                }
+            };
+            bytes.splice(
+                pos + 1..pos + 3 + n,
+                (text.len() as u16)
+                    .to_be_bytes()
+                    .into_iter()
+                    .chain(text.bytes()),
+            );
+            pos += 3 + text.len();
+        }
+        // Skip the Class, NameAndType, method, field and String records.
+        pos += 4 * 3 + 4 * 5 + 3;
+        let mut extra = Vec::new();
+        for text in [
+            "java/lang/invoke/DirectMethodHandle",
+            getter,
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            "java/lang/invoke/MemberName",
+            "java/lang/invoke/MethodHandle",
+            linker,
+            sig,
+        ] {
+            extra.push(1);
+            extra.extend((text.len() as u16).to_be_bytes());
+            extra.extend(text.bytes());
+        }
+        extra.extend([
+            7, 0, 23, 7, 0, 26, 7, 0, 27, 12, 0, 24, 0, 25, 10, 0, 30, 0, 33, 12, 0, 28, 0, 29, 10,
+            0, 32, 0, 35,
+        ]);
+        bytes[9] = 37;
+        let i = pos + extra.len() + 20 + 10;
+        bytes.splice(pos..pos, extra);
+        let len = body.len() as u16;
+        let mut code = Vec::new();
+        for word in [0, 12 + len, 6, 7, 0, len] {
+            code.extend(word.to_be_bytes());
+        }
+        code.extend(body);
+        bytes.splice(i..i + 14, code);
+        bytes
+    }
+
+    const FORWARD: &[u8] = &[
+        0x2a, 0xb8, 0, 34, 0x3a, 6, 0x1f, 0x29, 0x19, 5, 0x19, 6, 0xc0, 0, 31, 0xb8, 0, 36, 0xac,
+    ];
+    const LINK: &str = "(JDLjava/lang/Object;Ljava/lang/invoke/MemberName;)I";
+
+    #[test]
+    fn direct_static_init_preserves_barrier_arguments_and_return() -> Result<()> {
+        for (name, getter) in [
+            ("invokeStaticInit", "internalMemberNameEnsureInit"),
+            ("invokeStatic", "internalMemberName"),
+        ] {
+            let body = direct_fixture(name, getter, "linkToStatic", LINK, FORWARD);
+            let mut c = parse(&body)?;
+            c.rebind_hidden_self(&alias(1))?;
+            assert_eq!(c.methods[0].code.as_ref().unwrap().bytes, FORWARD);
+            assert_eq!(c.method_reference(34)?.1, getter);
+            assert_eq!(c.method_reference(36)?.2, LINK);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_direct_forms_never_request_recompilation() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let s = Sources::read(dir.path(), &"c".repeat(64))?;
+        let class = |getter, link, sig, body: &[u8]| {
+            direct_fixture("invokeStaticInit", getter, link, sig, body)
+        };
+        let getter = "internalMemberNameEnsureInit";
+        let mut bad = vec![
+            class("internalMemberName", "linkToStatic", LINK, FORWARD),
+            class(getter, "linkToVirtual", LINK, FORWARD),
+            class(
+                getter,
+                "linkToStatic",
+                "(DJLjava/lang/Object;Ljava/lang/invoke/MemberName;)I",
+                FORWARD,
+            ),
+            class(
+                getter,
+                "linkToStatic",
+                "(JDLjava/lang/Object;Ljava/lang/Object;)I",
+                FORWARD,
+            ),
+            class(
+                getter,
+                "linkToStatic",
+                "(JDLjava/lang/Object;Ljava/lang/invoke/MemberName;)J",
+                FORWARD,
+            ),
+        ];
+        for (i, b) in [
+            (1, 0xb6),
+            (5, 4),
+            (6, 0x1e),
+            (7, 0x25),
+            (9, 4),
+            (11, 5),
+            (14, 32),
+            (18, 0xb0),
+        ] {
+            let mut ops = FORWARD.to_owned();
+            ops[i] = b;
+            bad.push(class(getter, "linkToStatic", LINK, &ops));
+        }
+        for bytes in bad {
+            ClassFile::parse(&bytes)?;
+            assert!(parse(&bytes).is_err());
+            assert!(!observe(&trailer(0, 0, &bytes), &Plan::default(), &s, true)?.queued);
+        }
+        assert!(!s.directory.exists());
+        Ok(())
     }
 
     fn trailer(matched: u32, initialized: u32, body: &[u8]) -> Vec<u8> {

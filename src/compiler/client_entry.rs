@@ -300,7 +300,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = |sources: &super::client_hidden::Sources| -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v33",
+            "client-entry-graph-v34",
             sources.fingerprints(),
             &root,
             entry,
