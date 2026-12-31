@@ -101,8 +101,7 @@ fn components(session: &ReplaySession<'_>, types: &batch_metadata::Summary) -> R
         .chain(&types.omitted_arrays)
         .copied()
         .collect();
-    let void = c.nodes.len()
-        + u.arrays.len()
+    let void = u.primitive_start()
         + batch_metadata::PRIMITIVES
             .iter()
             .position(|&p| p == "V")

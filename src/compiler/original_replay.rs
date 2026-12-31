@@ -297,14 +297,16 @@ impl<'a> ReplaySession<'a> {
             !self.started && self.forms.is_empty(),
             "Late hidden class extension"
         );
+        let base = self.catalog.nodes.len();
         if !forms.is_empty() {
             for (ir, source) in forms {
                 self.catalog.append_form(&ir)?;
                 self.forms.insert(ir.class_id, (ir, source));
             }
-            self.universe = Universe::new(&self.catalog)?;
             self.layouts = self.catalog.layouts();
         }
+        // Reserve the same type range on the first, empty client launch.
+        self.universe = Universe::with_form_slots(&self.catalog, base)?;
         Ok(())
     }
 

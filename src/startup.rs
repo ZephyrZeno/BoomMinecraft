@@ -291,8 +291,11 @@ fn play_client(
             Some(input) => input,
             None => InputLock::read(&plan.graphics_preparation.client_lock)?,
         };
+        let mut retry = None;
         loop {
-            match crate::compiler::client_entry::prepare(root, &input, entry, checks.is_some())? {
+            match crate::compiler::client_entry::prepare(
+                root, &input, entry, checks.is_some(), &mut retry,
+            )? {
                 Some(deps) => {
                     let Some(status) = crate::compiler::client_image::launch(
                         root,

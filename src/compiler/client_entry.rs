@@ -367,6 +367,7 @@ pub(crate) fn prepare(
     input: &InputLock,
     entry: &ClientJarEntry,
     diagnose_initializers: bool,
+    retry: &mut Option<client_graph::RetryPacks>,
 ) -> Result<Option<Prepared>> {
     let root = files::absolute(root)?;
     let ir_hint = root.join(".boom/latest-client-translation-ir.txt");
@@ -393,7 +394,7 @@ pub(crate) fn prepare(
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = |sources: &super::client_hidden::Sources| -> Result<String> {
         Ok(files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v41",
+            "client-entry-graph-v42",
             super::client_jimage::modules(&input.java)?,
             sources.fingerprints(),
             &root,
@@ -440,6 +441,8 @@ pub(crate) fn prepare(
             )?)?,
             "Client inputs changed during cache verification"
         );
+        // A disk cache hit cannot seed the in-process assembler shortcut.
+        *retry = None;
         return Ok(Some(summary));
     }
     let work = tempfile::Builder::new()
@@ -505,6 +508,7 @@ pub(crate) fn prepare(
         &phases,
         &lookup,
         &mut sites,
+        retry,
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
     client_natives::verify(&store, &code, &key, &natives, &mut link)?;

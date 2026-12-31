@@ -61,7 +61,7 @@ pub struct AssemblyResult {
 
 /// Generated modules normally have all include_str! content expanded. Be
 /// conservative for developer-supplied input with external or path/time inputs.
-fn self_contained(source: &[u8]) -> bool {
+pub(crate) fn self_contained(source: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(source) else {
         return false;
     };

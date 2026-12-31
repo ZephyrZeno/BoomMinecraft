@@ -102,8 +102,7 @@ pub(super) fn descriptor_id(
     {
         return catalog.lookup(loader, name);
     }
-    Ok(catalog.nodes.len()
-        + universe.arrays.len()
+    Ok(universe.primitive_start()
         + PRIMITIVES
             .iter()
             .position(|p| *p == component)
@@ -131,7 +130,7 @@ pub(super) fn generate_selected(
     fields: Option<&BTreeSet<usize>>,
 ) -> Result<Summary> {
     let string_id = catalog.lookup("bootstrap", "java/lang/String")?;
-    let primitives_start = catalog.nodes.len() + universe.arrays.len();
+    let primitives_start = universe.primitive_start();
     let type_capacity = primitives_start + PRIMITIVES.len();
     ensure!(
         type_capacity <= 0x100000,
@@ -234,7 +233,9 @@ pub(super) fn generate_selected(
             },
         );
     }
-    let mut omitted_arrays = vec![];
+    // Between the concrete classes and arrays a client can have reserved
+    // slots. They have no descriptor, mirror, component or loader binding.
+    let mut omitted_arrays: Vec<_> = (catalog.nodes.len()..universe.first_array).collect();
     // Resolve arrays by increasing dimensions so every component is either
     // source-proven already or the whole unresolved array remains an external.
     let mut arrays: Vec<_> = universe.arrays.iter().collect();

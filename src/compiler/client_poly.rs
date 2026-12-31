@@ -230,7 +230,7 @@ impl Layout {
         Ok(Self {
             classes: c.nodes.len(),
             methods: c.methods,
-            primitives: c.nodes.len() + u.arrays.len(),
+            primitives: u.primitive_start(),
             handle,
             method_type,
             form,

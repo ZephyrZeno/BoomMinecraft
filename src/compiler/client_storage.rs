@@ -1,6 +1,6 @@
-//! Share immutable client outputs across compiler revisions. Every source
-//! is regenerated and every object is assembled before considering a link.
-//! The previous receipt is a space-saving hint only.
+//! Share immutable client outputs across compiler revisions. This path only
+//! compares fresh outputs with disk hints. The same-launch retry in
+//! client_graph uses the previous pass's in-memory digests separately.
 use crate::jdk;
 use std::{
     fs,

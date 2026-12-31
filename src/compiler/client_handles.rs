@@ -285,7 +285,7 @@ fn loader_masks(
     capacity: usize,
     omitted: impl Iterator<Item = usize>,
 ) -> Result<Vec<u8>> {
-    let first_primitive = c.nodes.len() + u.arrays.len();
+    let first_primitive = u.primitive_start();
     ensure!(
         capacity == first_primitive + batch_metadata::PRIMITIVES.len()
             && capacity <= 0x100000
@@ -317,10 +317,16 @@ fn loader_masks(
             }
         }
     }
+    ensure!(
+        absent
+            .get(c.nodes.len()..u.first_array)
+            .is_some_and(|gap| gap.iter().all(|&v| v)),
+        "Unmasked reserved type"
+    );
     // Array identity follows the leaf class at every rank. Primitive
     // arrays, primitive arguments and void results impose no constraint.
     for (i, a) in u.arrays.iter().enumerate() {
-        ensure!(a.id == c.nodes.len() + i, "Reordered loader array types");
+        ensure!(a.id == u.first_array + i, "Reordered loader array types");
         if absent[a.id] {
             continue;
         }
@@ -735,8 +741,20 @@ mod tests {
             .type_mentions
             .push((app.into(), "[[Lp/Shared;".into()));
         let u = Universe::new(&catalog)?;
-        let capacity = catalog.nodes.len() + u.arrays.len() + batch_metadata::PRIMITIVES.len();
+        let capacity = u.primitive_start() + batch_metadata::PRIMITIVES.len();
         let masks = loader_masks(&catalog, &u, capacity, [4].into_iter())?;
+        let client = Universe::with_form_slots(&catalog, catalog.nodes.len())?;
+        let cap = client.primitive_start() + batch_metadata::PRIMITIVES.len();
+        let reserved = catalog.nodes.len()..client.first_array;
+        let gaps = loader_masks(
+            &catalog,
+            &client,
+            cap,
+            std::iter::once(4).chain(reserved.clone()),
+        )?;
+        assert!(gaps[reserved].iter().all(|&v| v == 0));
+        assert_eq!(&gaps[client.first_array..], &masks[u.first_array..]);
+        assert!(loader_masks(&catalog, &client, cap, [4].into_iter()).is_err());
         assert_eq!(&masks[..5], &[7, 4, 6, 0, 0]);
         assert_eq!(&masks[capacity - 9..], &[7; 9]);
         let array = |name: &str| {

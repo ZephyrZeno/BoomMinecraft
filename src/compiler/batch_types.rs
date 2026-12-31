@@ -71,10 +71,24 @@ pub struct Universe {
     pub arrays: Vec<Array>,
     pub field_ids: Vec<usize>,
     array_index: BTreeMap<(String, String), usize>,
-    class_count: usize,
+    pub(super) first_array: usize,
 }
 impl Universe {
     pub fn new(catalog: &Catalog) -> Result<Self> {
+        Self::build(catalog, catalog.nodes.len(), 0)
+    }
+
+    pub(super) fn with_form_slots(catalog: &Catalog, base: usize) -> Result<Self> {
+        Self::build(catalog, base, super::client_hidden::LIMIT)
+    }
+
+    pub(super) fn primitive_start(&self) -> usize {
+        self.first_array + self.arrays.len()
+    }
+
+    fn build(catalog: &Catalog, base: usize, slots: usize) -> Result<Self> {
+        let forms = catalog.nodes.get(base..).context("Invalid form base")?;
+        ensure!(forms.len() <= slots, "Hidden class type budget exceeded");
         let mut descriptors = BTreeSet::new();
         for ty in [
             JavaType::Boolean,
@@ -135,19 +149,44 @@ impl Universe {
                 collect(catalog, loader, &ty, &mut descriptors);
             }
         }
-        let class_count = catalog.nodes.len();
-        let array_index = descriptors
+        // The client reserves two IDs per possible hidden definition.
+        // Classes grow from the low end, their one-dimensional arrays from
+        // the high end. Keep ordinary arrays in their own sorted suffix so
+        // appending a form does not renumber all previously compiled types.
+        // No placeholder enters the catalog, array index or runtime map.
+        let first_array = base + 2 * slots - forms.len();
+        let mut hidden_arrays = Vec::with_capacity(forms.len());
+        for (i, node) in forms.iter().enumerate() {
+            let key = (node.key.loader.clone(), format!("[L{};", node.key.name));
+            ensure!(
+                node.id == base + i
+                    && node.origin.source_id == super::client_hidden::SOURCE
+                    && node.key.loader == "bootstrap"
+                    && node.key.name == super::client_hidden::alias((i + 1).try_into()?)
+                    && descriptors.remove(&key),
+                "Invalid hidden array owner"
+            );
+            hidden_arrays.push(key);
+        }
+        let array_index = hidden_arrays
             .iter()
+            .rev()
+            .chain(&descriptors)
             .enumerate()
-            .map(|(i, key)| (key.clone(), class_count + i))
+            .map(|(i, key)| (key.clone(), first_array + i))
             .collect::<BTreeMap<_, _>>();
         let mut universe = Self {
             arrays: vec![],
             field_ids: vec![],
             array_index,
-            class_count,
+            first_array,
         };
-        for (index, (loader, text)) in descriptors.into_iter().enumerate() {
+        for (index, (loader, text)) in hidden_arrays
+            .into_iter()
+            .rev()
+            .chain(descriptors)
+            .enumerate()
+        {
             let JavaType::Array {
                 dimensions,
                 element,
@@ -170,12 +209,12 @@ impl Universe {
             let stack_type = if dimensions == 1 {
                 primitive_array(&element)
                     .map(Type::Array)
-                    .unwrap_or(Type::MetadataReference(class_count + index))
+                    .unwrap_or(Type::MetadataReference(first_array + index))
             } else {
-                Type::MetadataReference(class_count + index)
+                Type::MetadataReference(first_array + index)
             };
             universe.arrays.push(Array {
-                id: class_count + index,
+                id: first_array + index,
                 defining_loader: loader,
                 descriptor: text,
                 stack_type,
@@ -272,7 +311,7 @@ impl Universe {
     pub fn array(&self, id: usize) -> Result<&Array> {
         self.arrays
             .get(
-                id.checked_sub(self.class_count)
+                id.checked_sub(self.first_array)
                     .context("Class ID is not an array ID")?,
             )
             .context("Invalid array identity")
@@ -1376,6 +1415,62 @@ mod tests {
                 "java_class_major": 65, "sha256": "a".repeat(64), "generated": null }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn client_form_growth_preserves_existing_array_and_primitive_ids() -> Result<()> {
+        use crate::compiler::client_hidden::{LIMIT, SOURCE, alias};
+        let make = |n: usize| -> Result<Catalog> {
+            let mut rows = vec![
+                header(0, "java/lang/Object", 1),
+                header(1, "java/lang/String", 0x11),
+                header(2, "z/Leaf", 1),
+            ];
+            for i in 0..n {
+                let mut row = header(3 + i, &alias((i + 1) as u16), 0x30);
+                row.origin.source_id = SOURCE.into();
+                rows.push(row);
+            }
+            let mut catalog = Catalog::new(rows)?;
+            catalog
+                .type_mentions
+                .push(("bootstrap".into(), "[[Lz/Leaf;".into()));
+            Ok(catalog)
+        };
+        let normal = Universe::new(&make(0)?)?;
+        assert_eq!(normal.first_array, 3);
+        let mut seen = BTreeMap::new();
+        let mut primitive = None;
+        for n in 0..=LIMIT {
+            let c = make(n)?;
+            let u = Universe::with_form_slots(&c, 3)?;
+            assert_eq!(u.first_array - c.nodes.len(), 2 * (LIMIT - n));
+            assert_eq!(
+                u.primitive_start(),
+                *primitive.get_or_insert(u.primitive_start())
+            );
+            for id in 0..u.first_array {
+                assert!(u.array(id).is_err());
+            }
+            assert!(u.array(u.primitive_start()).is_err());
+            for a in &u.arrays {
+                let ty = JavaType::field(&a.descriptor)?;
+                let id = u.array_id(&c, &a.defining_loader, &ty)?;
+                assert_eq!(id, a.id);
+                assert_eq!(u.array(id)?.descriptor, a.descriptor);
+                let pair = (id, a.component);
+                assert_eq!(pair, *seen.entry(a.descriptor.clone()).or_insert(pair));
+            }
+            for i in 0..n {
+                let a = u.array(3 + 2 * LIMIT - 1 - i)?;
+                assert_eq!(a.component, Type::LinkedObject(3 + i));
+            }
+            assert_eq!(u.arrays.len(), normal.arrays.len() + n);
+        }
+        assert!(Universe::with_form_slots(&make(LIMIT + 1)?, 3).is_err());
+        assert!(Universe::with_form_slots(&make(0)?, 2).is_err());
+        assert!(Universe::with_form_slots(&make(0)?, 4).is_err());
+        Ok(())
     }
 
     #[test]

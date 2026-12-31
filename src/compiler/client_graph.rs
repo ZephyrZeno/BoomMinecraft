@@ -366,9 +366,35 @@ struct Assembled {
     assembly: FileDigest,
     archive: FileDigest,
     object: Vec<u8>,
+    reused: bool,
+}
+
+// Only a fresh dependency walk in this play invocation can populate this.
+// Never discover candidates by reading an unrelated generation from disk.
+pub(crate) struct RetryPacks {
+    dir: PathBuf,
+    assembler: String,
+    packs: Vec<Pack>,
+}
+
+impl RetryPacks {
+    fn restore(&self, to: &Path, digest: &FileDigest) -> Result<Vec<u8>> {
+        let from = self.dir.join(to.file_name().context("Missing pack name")?);
+        jdk::plain_chain(&from)?;
+        ensure!(!to.try_exists()?, "Occupied client retry output");
+        if fs::hard_link(&from, to).is_err() {
+            // Volumes without hard links still avoid running ml64 again.
+            let bytes = checked(&from, digest)?;
+            fs::File::create_new(to)?.write_all(&bytes)?;
+        }
+        checked(to, digest)
+    }
 }
 
 struct Packs<'a> {
+    assembler: String,
+    previous: Option<RetryPacks>,
+    reused: usize,
     dir: &'a Path,
     next: usize,
     width: usize,
@@ -378,8 +404,13 @@ struct Packs<'a> {
 }
 
 impl<'a> Packs<'a> {
-    fn new(dir: &'a Path, jobs: usize) -> Result<Self> {
+    fn new(dir: &'a Path, jobs: usize, previous: Option<RetryPacks>) -> Result<Self> {
+        let ml = crate::tools::msvc_command("ml64.exe")?;
+        let assembler = files::digest(Path::new(ml.get_program()))?.sha256;
         Ok(Self {
+            previous: previous.filter(|old| old.assembler == assembler && old.dir != dir),
+            assembler,
+            reused: 0,
             dir,
             next: 0,
             width: jobs.clamp(1, MAX_ASSEMBLERS),
@@ -389,10 +420,38 @@ impl<'a> Packs<'a> {
         })
     }
 
-    fn assemble(&self, index: usize, text: &str) -> Result<Assembled> {
+    fn snapshot(self, waves: Vec<Wave>) -> RetryPacks {
+        RetryPacks {
+            dir: self.dir.to_owned(),
+            assembler: self.assembler,
+            packs: waves.into_iter().flat_map(|wave| wave.objects).collect(),
+        }
+    }
+
+    fn assemble(&self, index: usize, source: &PackSource) -> Result<Assembled> {
         let dir = self.dir;
         let obj = dir.join(format!("deps-{index}.obj"));
-        let (module, _, _) = self.symbols.module(text);
+        let (module, _, _) = self.symbols.module(&source.body);
+        let assembly = files::digest_bytes(module.as_bytes());
+        if let Some(previous) = &self.previous
+            && let Some(pack) = previous.packs.get(index)
+            && pack.members == source.members
+            && pack.assembly == assembly
+            && assembly_cache::self_contained(module.as_bytes())
+        {
+            let object = previous.restore(&obj, &pack.object)?;
+            previous.restore(&obj.with_extension("zip"), &pack.source_archive)?;
+            fs::write(
+                obj.with_extension("log"),
+                "Verified client dependency retry hit.\n",
+            )?;
+            return Ok(Assembled {
+                assembly,
+                archive: pack.source_archive.clone(),
+                object,
+                reused: true,
+            });
+        }
         let mut source = tempfile::Builder::new()
             .prefix("deps-")
             .suffix(".asm")
@@ -401,9 +460,10 @@ impl<'a> Packs<'a> {
         let path = source.into_temp_path();
         let result = assembly_cache::assemble(&path, &obj, &obj.with_extension("log"), None)?;
         path.close()?;
-        let assembly = files::digest_bytes(module.as_bytes());
         ensure!(
-            result.success && result.cache.assembly_sha256 == assembly.sha256,
+            result.success
+                && result.cache.assembly_sha256 == assembly.sha256
+                && result.cache.assembler_sha256 == self.assembler,
             "Client dependency assembly failed for pack {index}"
         );
         let source_archive = archive_source(dir, index, module.as_bytes())?;
@@ -415,6 +475,7 @@ impl<'a> Packs<'a> {
             assembly,
             archive: source_archive,
             object: fs::read(obj)?,
+            reused: false,
         })
     }
 
@@ -435,7 +496,7 @@ impl<'a> Packs<'a> {
     fn flush(&mut self, wave: &mut Wave, state: &mut LinkInputs, refs: &mut Names) -> Result<()> {
         // Assign file indices before scheduling. Workers own disjoint names
         // and never mutate the graph. Join them before advancing the wave.
-        let compile = |offset, input: &PackSource| self.assemble(self.next + offset, &input.body);
+        let compile = |offset, input: &PackSource| self.assemble(self.next + offset, input);
         let ready = match self.pending.as_slice() {
             [] => return Ok(()),
             [one] => vec![compile(0, one)?],
@@ -445,7 +506,9 @@ impl<'a> Packs<'a> {
                 .collect::<Result<Vec<_>>>()?,
         };
         for (source, output) in self.pending.drain(..).zip(ready) {
+            // Re-read exports and imports even when ml64 was skipped.
             refs.extend(state.add(&output.object, &source.members)?);
+            self.reused += usize::from(output.reused);
             wave.objects.push(Pack {
                 members: source.members,
                 source_archive: output.archive,
@@ -473,6 +536,7 @@ pub(super) fn build(
     phases: &[usize],
     lookup: &client_lookup::Roots,
     sites: &mut super::client_metadata::Sites,
+    retry: &mut Option<RetryPacks>,
 ) -> Result<(FileDigest, LinkInputs)> {
     let catalog = session.catalog();
     let owners = catalog
@@ -503,7 +567,7 @@ pub(super) fn build(
         game_executed: false,
     };
     let archives = ClassArchives::default();
-    let mut packs = Packs::new(dir, crate::parallel::recommended_jobs())?;
+    let mut packs = Packs::new(dir, crate::parallel::recommended_jobs(), retry.take())?;
     let mut imports = CallImports::default();
     loop {
         imports.observe(&refs);
@@ -630,7 +694,15 @@ pub(super) fn build(
     }
     graph.unresolved = state.unresolved();
     session.verify_graph_inputs()?;
-    Ok((write_graph(dir, &graph)?, state))
+    let digest = write_graph(dir, &graph)?;
+    if packs.previous.is_some() {
+        eprintln!(
+            "BoomAOT: reused {} of {} verified dependency packs on retry",
+            packs.reused, packs.next
+        );
+    }
+    *retry = Some(packs.snapshot(graph.waves));
+    Ok((digest, state))
 }
 
 // The expanded graph can be larger than all source archives combined.
@@ -861,7 +933,7 @@ mod tests {
         for jobs in [1, 2, 64] {
             let tmp = tempfile::tempdir()?;
             let dir = tmp.path();
-            let mut packs = Packs::new(dir, jobs)?;
+            let mut packs = Packs::new(dir, jobs, None)?;
             assert_eq!(packs.width, jobs.min(MAX_ASSEMBLERS));
             let mut state = LinkInputs::default();
             let mut seen = vec![];
@@ -902,9 +974,80 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn retry_reuses_only_identical_packs_and_rechecks_imports() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut prior = None;
+        for (pass, hits) in [(0, 0), (1, 2), (2, 0)] {
+            let dir = root.path().join(pass.to_string());
+            fs::create_dir(&dir)?;
+            let mut packs = Packs::new(&dir, 3, prior.take())?;
+            let mut state = LinkInputs::default();
+            let mut wave = Wave::default();
+            let mut refs = Names::new();
+            for id in 1..=3 {
+                let mut src = pack_input(id);
+                if id == 2 && pass != 0 {
+                    src.body = src.body.replace("boom_m102", "boom_m902");
+                }
+                packs.submit(src, &mut wave, &mut state, &mut refs)?;
+            }
+            packs.flush(&mut wave, &mut state, &mut refs)?;
+            assert_eq!(packs.reused, hits);
+            let second = if pass == 0 { "boom_m102" } else { "boom_m902" };
+            assert_eq!(
+                refs,
+                Names::from(["boom_m101".into(), second.into(), "boom_m103".into()])
+            );
+            for (index, pack) in wave.objects.iter().enumerate() {
+                verify_source(&dir, index, pack)?;
+                checked(&dir.join(format!("deps-{index}.obj")), &pack.object)?;
+            }
+            let mut next = packs.snapshot(vec![wave]);
+            if pass == 1 {
+                next.assembler.clear();
+            }
+            prior = Some(next);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_rejects_changed_archive_or_object_before_recording_imports() -> Result<()> {
+        for ext in ["obj", "zip"] {
+            let first = tempfile::tempdir()?;
+            let second = tempfile::tempdir()?;
+            let mut packs = Packs::new(first.path(), 1, None)?;
+            let mut wave = Wave::default();
+            packs.submit(
+                pack_input(7),
+                &mut wave,
+                &mut LinkInputs::default(),
+                &mut Names::new(),
+            )?;
+            let prior = packs.snapshot(vec![wave]);
+            let path = first.path().join(format!("deps-0.{ext}"));
+            let mut contents = fs::read(&path)?;
+            contents[0] ^= 1;
+            fs::write(path, contents)?;
+            let mut retry = Packs::new(second.path(), 1, Some(prior))?;
+            let mut wave = Wave::default();
+            let mut refs = Names::new();
+            let mut link = LinkInputs::default();
+            let err = retry
+                .submit(pack_input(7), &mut wave, &mut link, &mut refs)
+                .unwrap_err();
+            assert!(err.to_string().contains("dependency digest changed"));
+            assert!(wave.objects.is_empty() && refs.is_empty() && link.defined.is_empty());
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn assembler_failure_in_a_group_cannot_publish_a_partial_wave() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let mut packs = Packs::new(tmp.path(), 2)?;
+        let mut packs = Packs::new(tmp.path(), 2, None)?;
         let mut state = LinkInputs::default();
         let mut wave = Wave::default();
         let mut refs = Names::new();

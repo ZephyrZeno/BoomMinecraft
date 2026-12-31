@@ -420,7 +420,8 @@ fn plan_tables<'a>(
     let mut keys = BTreeMap::new();
     for site in sites {
         ensure!(
-            site.dispatch.receiver_constraint < catalog.nodes.len() + universe.arrays.len(),
+            site.dispatch.receiver_constraint < catalog.nodes.len()
+                || universe.array(site.dispatch.receiver_constraint).is_ok(),
             "Invalid receiver constraint"
         );
         let key = (site.resolved_method, site.dispatch.interface);

@@ -127,8 +127,7 @@ impl Attributes {
         let mut summary = Summary::default();
         let mut pages = Vec::new();
         let empty = ReflectionMetadata::default();
-        let void = c.nodes.len()
-            + u.arrays.len()
+        let void = u.primitive_start()
             + PRIMITIVES
                 .iter()
                 .position(|&d| d == "V")

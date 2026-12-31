@@ -257,7 +257,7 @@ pub(super) fn class_id_for_type(
                 JavaType::Double => 7,
                 _ => unreachable!(),
             };
-            c.nodes.len() + u.arrays.len() + index
+            u.primitive_start() + index
         }
     })
 }
@@ -332,6 +332,8 @@ fn access_table(c: &Catalog, u: &Universe, s: &Sources) -> Result<Vec<u32>> {
         "Incomplete class access inventory"
     );
     let mut table: Vec<_> = s.access.values().copied().collect();
+    ensure!(table.len() <= u.first_array, "Overlapping client types");
+    table.resize(u.first_array, 0);
     for a in &u.arrays {
         let ty = JavaType::field(&a.descriptor)?;
         let JavaType::Array { element, .. } = ty else {
