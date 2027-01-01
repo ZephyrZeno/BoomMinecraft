@@ -9,6 +9,8 @@ EXTERN boom_client_memory_open:PROC
 EXTERN boom_client_memory_close:PROC
 EXTERN boom_builtin_net_platform_close:PROC
 EXTERN boom_builtin_net_pool:BYTE
+EXTERN boom_inet_resolver_native_resources:BYTE
+EXTERN boom_inet_resolver_drain_resources:PROC
 EXTERN boom_random_access_file_io_drain:PROC
 EXTERN boom_class_ensure32:PROC
 EXTERN boom_client_init_pool:BYTE
@@ -427,7 +429,14 @@ another_owner_failed:
  ; Even codes 8, 10 and 12 also report module close failure when odd.
  inc DWORD PTR [receipt+44]
 close_network:
- ; No Java user remains. A cold network owner has no Winsock reference.
+ ; Retry deferred resolver frees after workers stop, before releasing Winsock.
+ lea rcx,boom_inet_resolver_native_resources
+ call boom_inet_resolver_drain_resources
+ test eax,eax
+ jz close_winsock
+ or DWORD PTR [receipt+44],16
+close_winsock:
+ ; A cold network owner has no Winsock reference.
  lea rcx,boom_builtin_net_pool
  call boom_builtin_net_platform_close
  test eax,eax

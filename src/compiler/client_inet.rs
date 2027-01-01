@@ -11,15 +11,18 @@ use std::{collections::BTreeSet, fmt::Write as _};
 
 pub(super) const IMPL4: &str = "java/net/Inet4AddressImpl";
 pub(super) const IMPL6: &str = "java/net/Inet6AddressImpl";
-pub(super) const IMPORTS: [&str; 6] = [
+pub(super) const IMPORTS: [&str; 9] = [
     "WSAStartup",
     "WSACleanup",
     "WSAGetLastError",
     "socket",
     "closesocket",
     "gethostname",
+    "getaddrinfo",
+    "freeaddrinfo",
+    "FormatMessageW",
 ];
-pub(super) const SPECS: [Spec; 7] = [
+pub(super) const SPECS: [Spec; 9] = [
     (OWNER, "init", "()V", 0x10a, 0),
     (IPV4, "init", "()V", 0x10a, 0),
     (IPV6, "init", "()V", 0x10a, 0),
@@ -27,6 +30,20 @@ pub(super) const SPECS: [Spec; 7] = [
     (OWNER, "isIPv6Supported", "()Z", 0x10a, 1),
     (IMPL4, "getLocalHostName", "()Ljava/lang/String;", 0x101, 0),
     (IMPL6, "getLocalHostName", "()Ljava/lang/String;", 0x101, 1),
+    (
+        IMPL4,
+        "lookupAllHostAddr",
+        "(Ljava/lang/String;)[Ljava/net/InetAddress;",
+        0x102,
+        0,
+    ),
+    (
+        IMPL6,
+        "lookupAllHostAddr",
+        "(Ljava/lang/String;I)[Ljava/net/InetAddress;",
+        0x102,
+        1,
+    ),
 ];
 pub(super) const CALLBACKS: std::ops::Range<usize> = 53..57;
 
@@ -43,11 +60,15 @@ pub(super) fn binding(owner: &str, name: &str) -> Result<(&'static str, &'static
             "boom_inet_local_hostname_pool",
             "boom_inet_local_hostname_service",
         ),
+        (IMPL4 | IMPL6, "lookupAllHostAddr") => (
+            super::client_resolver::POOL,
+            super::client_resolver::SERVICE,
+        ),
         _ => anyhow::bail!("Unknown network native {owner}.{name}"),
     })
 }
 
-const BASE_FIELDS: [Field; 5] = [
+pub(super) const BASE_FIELDS: [Field; 5] = [
     Field {
         owner: OWNER,
         name: "holder",
@@ -79,7 +100,7 @@ const BASE_FIELDS: [Field; 5] = [
         access: 0,
     },
 ];
-const IPV6_FIELDS: [Field; 5] = [
+pub(super) const IPV6_FIELDS: [Field; 5] = [
     Field {
         owner: IPV6,
         name: "holder6",
@@ -239,6 +260,8 @@ HNAM_STRING_CLASS EQU {string}")?;
         ("ISO646-US", 3),
         ("Cp1252", 4),
         ("utf-16le", 4),
+        // Only the forward resolver consumes the eighth spelling.
+        ("ISO-8859-1", 2),
     ];
     for (i, (name, _)) in encodings.iter().enumerate() {
         let words = name
@@ -250,7 +273,7 @@ HNAM_STRING_CLASS EQU {string}")?;
     }
     writeln!(
         out,
-        "hnam_utf8 BYTE 85,84,70,45,56\nALIGN 8\nhnam_encodings LABEL BYTE"
+        "hnam_utf8_wide WORD 85,84,70,45,56\nhnam_utf8 BYTE 85,84,70,45,56\nALIGN 8\nhnam_encodings LABEL BYTE"
     )?;
     for (i, (name, mode)) in encodings.iter().enumerate() {
         writeln!(
@@ -359,6 +382,7 @@ mod tests {
         assert!(binding(OWNER, "getByName").is_err());
         let mut text = String::new();
         kernels(&mut text)?;
+        super::super::client_resolver::kernels(&mut text)?;
         let (module, _, _) = super::super::batch_compile::Symbols::new()?.module(&text);
         for api in IMPORTS {
             assert_eq!(module.matches(&format!("EXTERN {api}:PROC")).count(), 1);
@@ -394,7 +418,7 @@ mod tests {
             text.contains("OFFSET boom_m18,OFFSET boom_m20,OFFSET boom_m19,OFFSET hnam_encodings")
         );
         assert!(text.contains("DWORD 7,0,12,14\n DWORD 1,264"));
-        assert_eq!(text.matches(" QWORD OFFSET hnam_enc").count(), 7);
+        assert_eq!(text.matches(" QWORD OFFSET hnam_enc").count(), 8);
         s.coder_offset = 14;
         assert!(tables(&mut text, (70, 8), &s, true, &[17, 18, 19, 20]).is_err());
         Ok(())

@@ -687,6 +687,20 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 冷启动和缓存复用时，隔离检查都在把本机名解析为地址列表时请求 `Inet6AddressImpl.lookupAllHostAddr(String, int)`。普通无账号启动没有调用这些网络方法，仍停在原版 `Main.main` 的必填参数检查。
 
+### 本机名解析为地址数组
+
+当 Log4j 通过 `InetAddress.getLocalHost()` 查询本机地址时，[编译器](../src/compiler/client_resolver.rs)把 Java 21 中两个 `lookupAllHostAddr` 声明接到汇编运行时。IPv4 和 IPv6 的选择与顺序取自锁定 JDK 的 `LookupPolicy` 常量。编译时只记录类型、布局和回调，本机名和地址在运行时查询。
+
+[查询代码](../native/providers/inet_resolver_query.asm.inc)通过 Winsock 获取地址，按策略排序、去重并保留 IPv6 作用域。[数组构造代码](../native/providers/inet_resolver_managed.asm.inc)调用已翻译为汇编的 JDK 构造方法，填充 `InetAddress[]`。查询失败时立即释放临时结果，成功时等数组构造结束再释放。工作线程退出后，入口在关闭 Winsock 前再次检查待释放资源。
+
+[原生回归测试](../tests/fixtures/client_resolver.asm)使用固定的 Winsock 返回记录，覆盖地址族优先级、重复地址、作用域、循环链表、查询失败和资源释放。
+
+打包版的两次独立跟踪都观察到 `Inet6AddressImpl.lookupAllHostAddr` 成功返回。测试机上，数组包含 2 个 IPv4 对象和 4 个 IPv6 对象，地址族、名称引用与数组布局均通过校验，退出时没有待释放的解析资源。该数量随主机网络配置变化。测试没有记录主机名或地址值。
+
+隔离的计时器初始化随后进入 Log4j 的 `AbstractConfiguration.preConfigure`。BoomAOT 自动捕获 `PluginAliases` 注解代理，复用 1,644 个依赖包中的 1,640 个，新增 8 个代理方法。重试后已编译的动态定义增至 53 份。加载汇编运行时后的未解析符号从 2,216 降到 2,214，其中 122 个需要 Vulkan 适配。原版客户端 JAR 的方法覆盖仍为 68,224 / 71,190。
+
+首次构建和缓存复用均在 Log4j 的 `Interpolator.handleError` 记录警告时，经 `Thread.getStackTrace` 请求尚未接入的 `StackTraceElement.initStackTraceElements`。普通无账号启动没有运行隔离检查，仍在 `Main.main` 的必填参数校验处抛出 `MissingRequiredOptionsException`，尚未显示主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

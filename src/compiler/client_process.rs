@@ -10,7 +10,7 @@ use super::{
     batch_literals, batch_metadata, client_calls, client_domains, client_graph,
     client_inet as inet,
     client_metadata::{self, Group},
-    client_stack_walk as walk, inet_address,
+    client_resolver as resolver, client_stack_walk as walk, inet_address,
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -186,7 +186,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slot 49 invokes AbstractStackWalker.doStackWalk with a live trace cursor.
 // Slots 50..53 wrap a failed initializer and build a later lookup error.
 // Slots 53..57 parse the network preference and decode the local host name.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 57] = [
+// Slots 57..62 construct addresses, report lookup failure, and encode names.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 62] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -403,6 +404,21 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 57] = [
         "jnuEncoding",
         "()Ljava/lang/String;",
         9,
+    ),
+    (inet_address::IPV4, "<init>", "()V", 0),
+    (inet_address::IPV6, "<init>", "()V", 0),
+    (resolver::UNKNOWN, "<init>", "(Ljava/lang/String;)V", 1),
+    (
+        "java/lang/String",
+        "getBytes",
+        "(Ljava/nio/charset/Charset;)[B",
+        1,
+    ),
+    (
+        "java/lang/String",
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        1,
     ),
 ];
 
@@ -1025,6 +1041,7 @@ pub(super) fn build(
         shape.coder_offset,
     )?);
     inet::append(&mut body, s, strings, &ids[inet::CALLBACKS])?;
+    resolver::append(&mut body, s, types, strings, ids)?;
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in specs() {
         let class_id = java(s.catalog(), owner)?;
@@ -1163,6 +1180,7 @@ pub(super) fn verify(
     }
     walk::verify(defs, refs)?;
     inet::verify(defs, refs)?;
+    resolver::verify(defs, refs)?;
     for api in ENV_IMPORTS {
         ensure!(
             refs.contains(api),
@@ -1194,6 +1212,8 @@ pub(super) fn verify(
         .chain([&ids[walk::CALLBACK_SLOT]])
         .chain(&ids[INIT_CALLBACKS])
         .chain(&ids[inet::CALLBACKS])
+        .chain(&ids[resolver::CALLBACKS])
+        .chain(resolver::EXCEPTIONS.map(|i| &ids[i]))
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs

@@ -73,6 +73,7 @@ mod client_proxy;
 mod client_record_asm;
 mod client_records;
 mod client_reflection;
+mod client_resolver;
 mod client_service_lambda;
 mod client_services;
 mod client_signers;
