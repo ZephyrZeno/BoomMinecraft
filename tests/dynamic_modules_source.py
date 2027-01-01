@@ -41,6 +41,20 @@ class SourceTests(unittest.TestCase):
     def test_provider_whole_source_inverse(self):
         kernel=(ROOT/'native/providers/dynamic_modules.asm.inc').read_text();text,proof=S.provider(PROVIDER,kernel,65,772)
         self.assertEqual(S.restore(text,proof),PROVIDER);self.assertIn('cmp DWORD PTR [rax+88],128',text);self.assertIn('jae jdy_define_call',text);self.assertIn('jne jdy_define_call',text)
+    def test_switch_selects_the_compiled_dynamic_paths_once(self):
+        kernel=(ROOT/'native/providers/dynamic_modules.asm.inc').read_text()
+        text,proof=S.provider(PROVIDER,kernel,65,772)
+        self.assertEqual(text.count('BOOM_DYNAMIC_MODULES EQU 1'),1)
+        self.assertLess(text.index('BOOM_DYNAMIC_MODULES EQU 1'),text.index('IFDEF BOOM_DYNAMIC_MODULES'))
+        self.assertEqual(text.count('jdy_define_call:'),1)
+        self.assertEqual(text.count('boom_dynamic_modules_define PROC FRAME'),1)
+        self.assertEqual(S.restore(text,proof),PROVIDER)
+    def test_incomplete_dynamic_paths_are_rejected(self):
+        for route in ('call jdy_lookup','call jdy_package','call boom_dynamic_modules_define','jmd_missing_static_name:'):
+            with self.subTest(route=route),self.assertRaises(ValueError):
+                S.provider(PROVIDER.replace(route,'nop'),'',65,772)
+        with self.assertRaises(ValueError):
+            S.provider('BOOM_DYNAMIC_MODULES EQU 1\n'+PROVIDER,'',65,772)
     def test_provider_rejects_missing_pool_capacity_check(self):
         with self.assertRaises(ValueError):S.provider(PROVIDER.replace('cmp DWORD PTR [rax+88],JMD_COUNT','cmp DWORD PTR [rax+88],64'),'',65,772)
     def test_provider_rejects_wrong_static_alias(self):

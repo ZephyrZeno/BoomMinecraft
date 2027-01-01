@@ -274,6 +274,14 @@ jmd_lookup_value:
  mov eax,r12d
  jmp jmd_lookup_done
 jmd_lookup_loader_unnamed:
+IFDEF BOOM_DYNAMIC_MODULES
+ mov rcx,rdi
+ call jdy_lookup
+ test eax,eax
+ jns jmd_lookup_done
+ cmp DWORD PTR [rbx],0
+ jne jmd_lookup_no
+ENDIF
  ; HotSpot's injected ModuleEntry field is null until define. Its accessor
  ; falls back to this object's loader-data unnamed entry even for a named
  ; white-box Module; source Java isNamed alone cannot invent VM registration.
@@ -310,6 +318,13 @@ jmd_package PROC PRIVATE FRAME
  sub rsp,40
  .allocstack 40
  .endprolog
+IFDEF BOOM_DYNAMIC_MODULES
+ cmp edx,JMD_COUNT
+ jb jmd_static_package
+ call jdy_package
+ jmp jmd_package_done
+jmd_static_package:
+ENDIF
  mov rdi,rcx
  mov eax,edx
  shl rax,5
@@ -391,7 +406,11 @@ boom_provider_module_definitions_service PROC FRAME
  jne jmd_service_bad
  cmp DWORD PTR [rax+4],1
  jne jmd_service_bad
+IFDEF BOOM_DYNAMIC_MODULES
+ cmp DWORD PTR [rax+88],128
+ELSE
  cmp DWORD PTR [rax+88],JMD_COUNT
+ENDIF
  jne jmd_service_bad
  cmp r13d,4
  ja jmd_service_bad
@@ -575,7 +594,11 @@ jmd_define:
  xor r15d,r15d
 jmd_define_find:
  cmp r15d,JMD_COUNT
+IFDEF BOOM_DYNAMIC_MODULES
+ jae jdy_define_call
+ELSE
  jae jmd_service_gap
+ENDIF
  mov rax,r15
  shl rax,5
  add rax,QWORD PTR [rsi+32]
@@ -593,6 +616,36 @@ jmd_define_find:
 jmd_define_next:
  inc r15d
  jmp jmd_define_find
+IFDEF BOOM_DYNAMIC_MODULES
+; Unknown names and names owned by a different loader share the same
+; transaction. The service epilogue releases the returned staging buffer.
+jdy_define_call:
+ mov rcx,rbx
+ mov rdx,r12
+ mov r8,rsi
+ call boom_dynamic_modules_define
+ mov rdi,rdx
+ test rdi,rdi
+ jz jmd_service_done
+ mov rcx,QWORD PTR [rdi]
+ mov QWORD PTR [rsp+80],rcx
+ cmp DWORD PTR [rbx],0
+ jne jmd_service_done
+ cmp QWORD PTR [rbx+16],0
+ jne jmd_service_done
+ cmp eax,-1
+ je jmd_service_done
+ cmp eax,-2
+ je jdy_define_error_text
+ mov DWORD PTR [rsp+136],eax
+ jmp jmd_service_error
+jdy_define_error_text:
+ mov eax,DWORD PTR [rdi+16]
+ mov DWORD PTR [rsp+140],eax
+ lea r8,[rdi+83008]
+ mov r9d,DWORD PTR [rdi+20]
+ jmp jmd_service_make_error
+ENDIF
 jmd_define_found:
  mov rax,r15
  shl rax,5
@@ -615,7 +668,11 @@ jmd_define_loader:
 jmd_define_loader_ready:
  mov rdx,QWORD PTR [rsp+72]
  cmp eax,DWORD PTR [rdx+12]
+IFDEF BOOM_DYNAMIC_MODULES
+ jne jdy_define_call
+ELSE
  jne jmd_service_gap
+ENDIF
  mov DWORD PTR [rsp+100],eax
  cmp DWORD PTR [r12+8],1
  ja jmd_service_bad
@@ -1033,6 +1090,24 @@ jmd_missing_suffix_loop:
  cmp ecx,r11d
  jb jmd_missing_suffix_loop
  add r9d,r11d
+IFDEF BOOM_DYNAMIC_MODULES
+ ; Published dynamic names are immutable. Their IDs are outside jmod_module_keys.
+ cmp r14d,JMD_COUNT
+ jb jmd_missing_static_name
+ cmp r14d,128
+ jae jmd_service_bad
+ mov eax,r14d
+ sub eax,JMD_COUNT
+ shl rax,5
+ lea rdx,boom_dynamic_module_records
+ add rax,rdx
+ cmp DWORD PTR [rax],1
+ jne jmd_service_bad
+ mov r10,QWORD PTR [rax+16]
+ mov r11d,DWORD PTR [rax+8]
+ jmp jmd_missing_copy_known_name
+jmd_missing_static_name:
+ENDIF
  mov rax,r14
  shl rax,5
  add rax,QWORD PTR [rsi+32]

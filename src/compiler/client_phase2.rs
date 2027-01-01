@@ -308,7 +308,7 @@ fn body(session: &ReplaySession<'_>, mirrors: &batch_classes::Summary) -> Result
     let module = java(c, MODULE)?;
     let shape = &mirrors.source_shape;
     let slot = mirrors.bootstrap_unnamed_module_slot;
-    let count = mirrors.modules.len();
+    let capacity = batch_classes::CLIENT_MODULE_CAPACITY;
     module_slot(&mirrors.modules, slot)?;
     ensure!(
         c.nodes[file].access == 0x21
@@ -319,7 +319,8 @@ fn body(session: &ReplaySession<'_>, mirrors: &batch_classes::Summary) -> Result
                 .loader_keys
                 .first()
                 .is_some_and(|v| v == "bootstrap")
-            && mirrors.root_cells == mirrors.type_capacity + mirrors.loader_keys.len() + count,
+            && mirrors.modules.len() < capacity
+            && mirrors.root_cells == mirrors.type_capacity + mirrors.loader_keys.len() + capacity,
         "Changed File or module root layout"
     );
     let mut text = format!(
@@ -331,7 +332,7 @@ fn body(session: &ReplaySession<'_>, mirrors: &batch_classes::Summary) -> Result
     text.push_str(include_str!(
         "../../native/providers/winnt_filesystem.asm.inc"
     ));
-    writeln!(text, "\nBUN_SLOT EQU {slot}\nBUN_MODULES EQU {count}")?;
+    writeln!(text, "\nBUN_SLOT EQU {slot}\nBUN_MODULES EQU {capacity}")?;
     for (key, name, desc, access) in [
         ("LAYER", "layer", "Ljava/lang/ModuleLayer;", 0x12),
         ("NAME", "name", "Ljava/lang/String;", 0x12),

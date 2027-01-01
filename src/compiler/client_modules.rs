@@ -3,7 +3,7 @@
 //! publishes the actual Module objects and mutates read and export edges.
 use super::{
     batch_catalog::Header,
-    batch_classes::{Module, Summary},
+    batch_classes::{CLIENT_MODULE_CAPACITY, Module, Summary},
     client_graph::LinkInputs,
     client_loader,
     client_phase2::MODULE,
@@ -90,7 +90,7 @@ fn words(out: &mut String, label: &str, value: &str) -> Result<()> {
 
 fn application_slot(modules: &[Module]) -> Result<usize> {
     ensure!(
-        (1..=128).contains(&modules.len())
+        (1..=CLIENT_MODULE_CAPACITY).contains(&modules.len())
             && modules[0].name.as_deref() == Some("java.base")
             && modules[0].loader == 0,
         "Invalid JMOD module table"
@@ -223,6 +223,16 @@ fn exceptions(
     Ok(())
 }
 
+// One global package index space backs the read/export graph. Only the
+// immutable prefix is included in the loader's static lookup tables.
+fn package_capacity(modules: usize, packages: usize) -> Result<usize> {
+    ensure!(
+        (1..CLIENT_MODULE_CAPACITY).contains(&modules) && (1..=8192).contains(&packages),
+        "Invalid static module or package prefix"
+    );
+    Ok(packages + (CLIENT_MODULE_CAPACITY - modules) * 64)
+}
+
 pub(super) fn emit(
     s: &ReplaySession<'_>,
     mirrors: &Summary,
@@ -246,6 +256,7 @@ pub(super) fn emit(
         writeln!(out, "EXTERN {api}:PROC")?;
     }
     let n = catalog(&mut out, &mirrors.modules, snapshot)?;
+    let package_slots = package_capacity(count, n)?;
     exceptions(&mut out, s, &mirrors.modules, ids)?;
     let (pool, _) = DEFINITIONS;
     writeln!(out,"ALIGN 8
@@ -257,9 +268,9 @@ jmod_string_pool DWORD 050524F50h,2,0,0
 .data?
 ALIGN 8
 PUBLIC boom_module_definitions_rows
-boom_module_definitions_rows BYTE {count}*64 DUP(?)
+boom_module_definitions_rows BYTE {CLIENT_MODULE_CAPACITY}*64 DUP(?)
 PUBLIC boom_module_definitions_package_states
-boom_module_definitions_package_states BYTE {n}*32 DUP(?)
+boom_module_definitions_package_states BYTE {package_slots}*32 DUP(?)
 jmod_symbol_copies BYTE {count}*16384 DUP(?)
 .data
 ALIGN 8
@@ -274,9 +285,13 @@ PUBLIC {pool}
  DWORD {n},{count}
  QWORD OFFSET boom_heap_ptr,OFFSET jmod_string_pool,OFFSET boom_runtime_type_map,OFFSET JMD_THROWABLE_TYPE
  QWORD OFFSET boom_s{loads}_{platform},OFFSET boom_s{loads}_{application},OFFSET boom_class{loads}")?;
-    out.push_str(include_str!(
-        "../../native/providers/module_definitions_normal.asm.inc"
-    ));
+    out.push_str("BOOM_DYNAMIC_MODULES EQU 1\n");
+    for kernel in [
+        include_str!("../../native/providers/module_definitions_normal.asm.inc"),
+        include_str!("../../native/providers/dynamic_modules.asm.inc"),
+    ] {
+        writeln!(out, "{kernel}")?;
+    }
     out.push('\n');
     let field = |owner, name, desc| {
         Field {
@@ -310,6 +325,7 @@ PUBLIC {pool}
             field("java/lang/String", "coder", "B")?.to_string(),
         ),
         ("JMD_COUNT", count.to_string()),
+        ("JMD_PACKAGE_COUNT", n.to_string()),
         ("JMD_APP_UNNAMED", app.to_string()),
         (
             "JMD_UNNAMED_FIELD",
@@ -335,6 +351,8 @@ pub(super) fn verify(
     ids: &[usize; CALLBACKS.len()],
 ) -> Result<()> {
     for name in [
+        "boom_dynamic_module_records",
+        "boom_dynamic_modules_define",
         "boom_module_definitions_rows",
         "boom_module_definitions_package_states",
         "boom_module_definitions_owned_buffers",
@@ -379,6 +397,15 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dynamic_packages_follow_the_static_keys_and_fit_all_remaining_slots() {
+        assert_eq!(package_capacity(65, 772).unwrap(), 4804);
+        assert_eq!(package_capacity(127, 8192).unwrap(), 8256);
+        for (modules, packages) in [(0, 1), (128, 1), (1, 0), (1, 8193)] {
+            assert!(package_capacity(modules, packages).is_err());
+        }
+    }
+
     #[test]
     fn module_graph_accepts_high_read_bits_and_rejects_overflow() {
         let mut entries: Vec<_> = (0..128)

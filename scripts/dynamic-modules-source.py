@@ -48,6 +48,30 @@ def provider(previous,kernel,static_count,static_packages):
     edits=[];text=previous
     text=replace(text,'boom_module_definitions_rows BYTE JMD_COUNT*64 DUP(?)','boom_module_definitions_rows BYTE 128*64 DUP(?)',edits)
     text=replace(text,'boom_module_definitions_package_states BYTE JMD_PACKAGE_COUNT*32 DUP(?)','boom_module_definitions_package_states BYTE (JMD_PACKAGE_COUNT+(128-JMD_COUNT)*64)*32 DUP(?)',edits)
+    if 'IFDEF BOOM_DYNAMIC_MODULES' in text:
+        # Current assembly shares the same routing with the automatic client.
+        guards=(
+            ' cmp DWORD PTR [rax+88],128\nELSE\n cmp DWORD PTR [rax+88],JMD_COUNT\nENDIF\n jne jmd_service_bad',
+            ' jae jdy_define_call\nELSE\n jae jmd_service_gap',
+            ' jne jdy_define_call\nELSE\n jne jmd_service_gap',
+            ' call boom_dynamic_modules_define\n',' call jdy_lookup\n',' call jdy_package\n',
+            'jmd_missing_static_name:\n',
+        )
+        if any(text.count(item)!=1 for item in guards) or 'BOOM_DYNAMIC_MODULES EQU' in text:
+            raise ValueError('Incomplete or already active dynamic module routing')
+        alias=f'JMD_COUNT TEXTEQU <{static_count}>'
+        text=replace(text,alias,'BOOM_DYNAMIC_MODULES EQU 1\n'+alias,edits)
+    else:
+        text=_legacy_routes(text,edits)
+    if not text.rstrip().endswith('END'):raise ValueError('Complete provider compilation unit required')
+    tail=text[text.rfind('\nEND'):];text=replace(text,tail,'\n'+kernel+'\nEND\n',edits)
+    proof=dict(verified=True,edits=edits,static_module_count=static_count,static_package_count=static_packages,dynamic_module_first=static_count,module_capacity=128,dynamic_packages_per_module=64,canonical_JCLS_Module_roots=True,original_static_error_and_binding_paths_retained=True,source_only=True)
+    if restore(text,proof)!=previous:raise ValueError('Whole provider source inverse differs')
+    return text,proof
+
+
+def _legacy_routes(text,edits):
+    """Retain replay of sealed provider sources built before the assembly switch."""
     text=replace(text,' cmp DWORD PTR [rax+88],JMD_COUNT\n jne jmd_service_bad\n',' cmp DWORD PTR [rax+88],128\n jne jmd_service_bad\n',edits)
     text=replace(text,'jmd_define_find:\n cmp r15d,JMD_COUNT\n jae jmd_service_gap\n','jmd_define_find:\n cmp r15d,JMD_COUNT\n jae jdy_define_call\n',edits)
     text=replace(text,'jmd_define_loader_ready:\n mov rdx,QWORD PTR [rsp+72]\n cmp eax,DWORD PTR [rdx+12]\n jne jmd_service_gap\n','jmd_define_loader_ready:\n mov rdx,QWORD PTR [rsp+72]\n cmp eax,DWORD PTR [rdx+12]\n jne jdy_define_call\n',edits)
@@ -82,11 +106,7 @@ jdy_define_error_text:
     text=replace(text,'jmd_lookup_loader_unnamed:\n','jmd_lookup_loader_unnamed:\n mov rcx,rdi\n call jdy_lookup\n test eax,eax\n jns jmd_lookup_done\n cmp DWORD PTR [rbx],0\n jne jmd_lookup_no\n',edits)
     text=replace(text,' mov rdi,rcx\n mov eax,edx\n shl rax,5\n add rax,QWORD PTR [rsi+32]\n',' mov rdi,rcx\n cmp edx,JMD_COUNT\n jb jdy_static_package\n call jdy_package\n jmp jdy_package_return\njdy_static_package:\n mov eax,edx\n shl rax,5\n add rax,QWORD PTR [rsi+32]\n',edits)
     text=replace(text,'jmd_package_no:\n mov eax,-1\njmd_package_done:\n','jmd_package_no:\n mov eax,-1\njmd_package_done:\njdy_package_return:\n',edits)
-    if not text.rstrip().endswith('END'):raise ValueError('Complete provider compilation unit required')
-    tail=text[text.rfind('\nEND'):];text=replace(text,tail,'\n'+kernel+'\nEND\n',edits)
-    proof=dict(verified=True,edits=edits,static_module_count=static_count,static_package_count=static_packages,dynamic_module_first=static_count,module_capacity=128,dynamic_packages_per_module=64,canonical_JCLS_Module_roots=True,original_static_error_and_binding_paths_retained=True,source_only=True)
-    if restore(text,proof)!=previous:raise ValueError('Whole provider source inverse differs')
-    return text,proof
+    return text
 
 
 def capacity_consumer(previous,kind):

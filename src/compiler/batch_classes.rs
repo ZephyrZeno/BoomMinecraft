@@ -313,6 +313,47 @@ fn complete_modules(
     Ok(())
 }
 
+/// The client JMOD graph uses 128 named-module bits. Its static identities
+/// are a prefix of the canonical root table, followed by unbound slots.
+/// Standalone translations have no JMOD provider and keep their exact span.
+pub(super) const CLIENT_MODULE_CAPACITY: usize = 128;
+
+fn module_capacity(count: usize, client: bool) -> Result<usize> {
+    ensure!(
+        (1..=65536).contains(&count),
+        "Class module identity budget exceeded"
+    );
+    if client {
+        ensure!(
+            count < CLIENT_MODULE_CAPACITY,
+            "No slots for dynamic client modules"
+        );
+        Ok(CLIENT_MODULE_CAPACITY)
+    } else {
+        Ok(count)
+    }
+}
+
+fn module_loader_table(modules: &[Module], capacity: usize) -> Result<String> {
+    ensure!(
+        !modules.is_empty() && modules.len() <= capacity,
+        "Invalid module loader directory"
+    );
+    let extra = capacity - modules.len();
+    let mut out = String::new();
+    if extra != 0 {
+        out.push_str(".data\nALIGN 8\n");
+    }
+    out.push_str("boom_java_class_module_loaders LABEL DWORD\n");
+    for m in modules {
+        out.push_str(&format!(" DWORD {}\n", m.loader));
+    }
+    if extra != 0 {
+        out.push_str(&format!(" DWORD {extra} DUP(0FFFFFFFFh)\n"));
+    }
+    Ok(out)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn generate(
     catalog: &Catalog,
@@ -417,7 +458,7 @@ pub(super) fn generate(
             "Missing class loader for a resolved module"
         );
     }
-    ensure!(keys.len() <= 65536, "Class module identity budget exceeded");
+    let module_slots = module_capacity(keys.len(), graph.is_some())?;
     let module_ids: BTreeMap<_, _> = keys
         .iter()
         .cloned()
@@ -506,25 +547,23 @@ pub(super) fn generate(
         "Normal Class registry budget exceeded"
     );
     let mut assembly = format!(
-        ".data\nALIGN 8\nPUBLIC boom_java_class_pool\nboom_java_class_pool DWORD 04A434C53h,1,0,{count}\n QWORD OFFSET boom_java_class_roots,OFFSET boom_java_class_records,OFFSET boom_layout{class_id},OFFSET boom_runtime_type_map,OFFSET boom_heap_ptr,OFFSET boom_java_class_loader_roots,OFFSET boom_java_class_module_roots,OFFSET boom_java_class_reverse\n DWORD {mask},{loaders},{mods},1\n DWORD {lo},{mo},{co},{class_id}\n QWORD OFFSET boom_t{lt},OFFSET boom_t{mt},OFFSET boom_java_class_module_loaders\n DWORD {mlo},0\n.const\nPUBLIC boom_java_class_root_count\nboom_java_class_root_count QWORD {root_count}\nboom_java_class_module_loaders LABEL DWORD\n",
+        ".data\nALIGN 8\nPUBLIC boom_java_class_pool\nboom_java_class_pool DWORD 04A434C53h,1,0,{count}\n QWORD OFFSET boom_java_class_roots,OFFSET boom_java_class_records,OFFSET boom_layout{class_id},OFFSET boom_runtime_type_map,OFFSET boom_heap_ptr,OFFSET boom_java_class_loader_roots,OFFSET boom_java_class_module_roots,OFFSET boom_java_class_reverse\n DWORD {mask},{loaders},{mods},1\n DWORD {lo},{mo},{co},{class_id}\n QWORD OFFSET boom_t{lt},OFFSET boom_t{mt},OFFSET boom_java_class_module_loaders\n DWORD {mlo},0\n.const\nPUBLIC boom_java_class_root_count\nboom_java_class_root_count QWORD {root_count}\n",
         mask = reverse_slots - 1,
         loaders = loader_keys.len(),
-        mods = modules.len(),
+        mods = module_slots,
         lo = shape.loader_offset,
         mo = shape.module_offset,
         co = shape.component_offset,
         lt = shape.loader_type,
         mt = shape.module_type,
         mlo = shape.module_loader_offset,
-        root_count = count + loader_keys.len() + modules.len()
+        root_count = count + loader_keys.len() + module_slots
     );
-    for m in &modules {
-        assembly.push_str(&format!(" DWORD {}\n", m.loader));
-    }
+    assembly.push_str(&module_loader_table(&modules, module_slots)?);
     assembly.push_str(
         ".data?\nALIGN 8\nPUBLIC boom_java_class_roots\nboom_java_class_roots LABEL QWORD\n",
     );
-    assembly.push_str(&format!(" QWORD {count} DUP(?)\nPUBLIC boom_java_class_loader_roots\nboom_java_class_loader_roots QWORD {} DUP(?)\nPUBLIC boom_java_class_module_roots\nboom_java_class_module_roots QWORD {} DUP(?)\nboom_java_class_reverse QWORD {} DUP(?)\n.const\nALIGN 8\nPUBLIC boom_java_class_records\nboom_java_class_records LABEL BYTE\n",loader_keys.len(),modules.len(),reverse_slots*2));
+    assembly.push_str(&format!(" QWORD {count} DUP(?)\nPUBLIC boom_java_class_loader_roots\nboom_java_class_loader_roots QWORD {} DUP(?)\nPUBLIC boom_java_class_module_roots\nboom_java_class_module_roots QWORD {} DUP(?)\nboom_java_class_reverse QWORD {} DUP(?)\n.const\nALIGN 8\nPUBLIC boom_java_class_records\nboom_java_class_records LABEL BYTE\n",loader_keys.len(),module_slots,reverse_slots*2));
     for id in 0..count {
         if let Some(r) = rows.get(&id) {
             assembly.push_str(&format!(" QWORD OFFSET boom_t{id}\n DWORD {component},{parent},{loader},{module},{flags},{access},{major},0\n QWORD 0\n",component=r.component.unwrap_or(u32::MAX as usize),parent=r.superclass.unwrap_or(u32::MAX as usize),loader=r.loader,module=r.module,flags=r.flags,access=r.raw_access,major=r.major));
@@ -643,7 +682,7 @@ pub(super) fn generate(
             literal_sites: sites.len(),
             generated_sites: sites.values().filter(|s| s.assembly_unit.is_some()).count(),
             source_native_methods: natives.len(),
-            root_cells: count + loader_keys.len() + modules.len(),
+            root_cells: count + loader_keys.len() + module_slots,
             reverse_slots,
             loader_keys,
             modules,
@@ -671,6 +710,37 @@ pub(super) fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn client_reserves_unbound_module_slots_after_the_static_prefix() -> Result<()> {
+        let modules = [
+            Module {
+                id: 0,
+                name: Some("java.base".into()),
+                loader: 0,
+            },
+            Module {
+                id: 1,
+                name: None,
+                loader: 2,
+            },
+        ];
+        let prefix = "boom_java_class_module_loaders LABEL DWORD\n DWORD 0\n DWORD 2\n";
+        let static_slots = module_capacity(modules.len(), false)?;
+        assert_eq!(module_loader_table(&modules, static_slots)?, prefix);
+        let slots = module_capacity(modules.len(), true)?;
+        assert_eq!(slots, 128);
+        assert_eq!(
+            module_loader_table(&modules, slots)?,
+            format!(".data\nALIGN 8\n{prefix} DWORD 126 DUP(0FFFFFFFFh)\n")
+        );
+        assert!(module_loader_table(&modules, 1).is_err());
+        assert!(module_capacity(0, true).is_err());
+        assert_eq!(module_capacity(127, true)?, 128);
+        assert!(module_capacity(128, true).is_err());
+        assert_eq!(module_capacity(128, false)?, 128);
+        Ok(())
+    }
+
     #[test]
     fn descriptor_only_modules_follow_existing_mirror_roots() -> Result<()> {
         use crate::boot_modules::{Graph, Loader, Resolved};
