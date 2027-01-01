@@ -454,7 +454,18 @@ impl Catalog {
             .context("Missing hidden class origin")?;
         let mut interfaces = Vec::new();
         let mut ancestors = BTreeSet::new();
+        let mut parent = self.root_object()?;
+        let mut count = 2;
         let profile = match class.origin.source_id.as_str() {
+            super::client_species::SOURCE => {
+                use super::client_species as species;
+                parent = species::parent(self, &class.origin)?;
+                ancestors = self.ancestors(parent)?.clone();
+                count = species::METHODS;
+                class.access == 0x30
+                    && class.origin.binary_name == key.name.replace('/', ".")
+                    && self.find(&key.loader, &key.name).is_none()
+            }
             client_hidden::SOURCE => {
                 class.access == 0x30
                     && key.loader == "bootstrap"
@@ -492,8 +503,8 @@ impl Catalog {
                 && class.class_id == self.nodes.len()
                 && profile
                 && g.site != 0
-                && class.methods.len() == 2
-                && class.superclass == "java/lang/Object"
+                && class.methods.len() == count
+                && class.superclass == self.nodes[parent].key.name
                 && class.interfaces.len() == interfaces.len()
                 && !self.index.contains_key(&key)
                 && class
@@ -505,7 +516,7 @@ impl Catalog {
                         && m.diagnostic.is_none()),
             "Invalid hidden class identity"
         );
-        self.append_generated(class, key, self.root_object()?, interfaces, ancestors)
+        self.append_generated(class, key, parent, interfaces, ancestors)
     }
 
     fn append_proxy(&mut self, class: &translation_ir::Class, key: ClassKey) -> Result<()> {

@@ -2,6 +2,8 @@
 ; ABI 2 adds the checked ClassLoader.loadClass(String) callback at +112,
 ; defining loader slots at NameRow32+20 and findLoadedClass0 (op 2).
 ; Only the two built-in loader objects bound by module startup are admitted.
+; ABI 3 adds a publication table at +120. NameRow32+24 is zero for
+; static classes, or 1 + the owning class ID for a class and its arrays.
 ; InitRow16 distinguishes name resolution from initialization.
 option casemap:none
 EXTERN boom_heap_contains:PROC
@@ -46,6 +48,8 @@ boom_java_class_lookup PROC FRAME
  jz jfn_bad
  cmp DWORD PTR [r13],04A43464Eh
  jne jfn_bad
+ cmp DWORD PTR [r13+4],3
+ je jfn_client
  cmp DWORD PTR [r13+4],2
  je jfn_client
  cmp DWORD PTR [r13+4],1
@@ -77,8 +81,15 @@ jfn_abi_ready:
  jne jfn_bad
  cmp DWORD PTR [r13+108],1
  jne jfn_bad
+ cmp DWORD PTR [r13+4],3
+ je jfn_published_pool
  cmp QWORD PTR [r13+120],0
  jne jfn_bad
+ jmp jfn_pool_ready
+jfn_published_pool:
+ cmp QWORD PTR [r13+120],0
+ je jfn_bad
+jfn_pool_ready:
  mov rsi,QWORD PTR [r13+16]
  test rsi,rsi
  jz jfn_bad
@@ -210,7 +221,7 @@ jfn_check_loader:
  test eax,eax
  jz jfn_bad
  cmp DWORD PTR [r13+4],2
- jne jfn_unbound
+ jb jfn_unbound
  cmp DWORD PTR [rsi+84],3
  jne jfn_bad
  mov rcx,QWORD PTR [rsi+56]
@@ -359,8 +370,29 @@ jfn_owner:
  cmp DWORD PTR [rsp+40],2
  je jfn_next
 jfn_owner_ready:
- cmp QWORD PTR [rdi+24],0
+ mov rax,QWORD PTR [rdi+24]
+ test rax,rax
+ jz jfn_visible
+ cmp DWORD PTR [r13+4],3
  jne jfn_bad
+ test edx,edx
+ jnz jfn_bad
+ dec rax
+ mov ecx,DWORD PTR [r13+8]
+ cmp rax,rcx
+ jae jfn_bad
+ test DWORD PTR [rdi+16],2
+ jnz jfn_gate
+ cmp eax,DWORD PTR [rdi+12]
+ jne jfn_bad
+jfn_gate:
+ mov rdx,QWORD PTR [r13+120]
+ mov eax,DWORD PTR [rdx+rax*4]
+ test eax,eax
+ jz jfn_missing
+ cmp eax,1
+ jne jfn_bad
+jfn_visible:
  test DWORD PTR [rdi+16],1
  jz jfn_unbound
  mov r8d,DWORD PTR [rdi+12]

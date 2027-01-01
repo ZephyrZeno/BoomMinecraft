@@ -515,6 +515,7 @@ impl Services {
                 client_reflection::verify(&mut z, store, link, &defs, &refs, group)?;
             }
             if folder == "class-lookup" {
+                lookup.verify_species_exports(&defs)?;
                 lookup.verify_map(&mut z, link)?;
                 let callback = lookup
                     .load_class

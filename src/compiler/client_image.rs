@@ -913,6 +913,8 @@ fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -
     };
     let route: &[(usize, usize)] = if proxy {
         &plan.proxies.chain
+    } else if super::client_species::tagged(payload) {
+        &plan.species.chain
     } else if super::client_service_lambda::tagged(payload) {
         &plan.service_chain
     } else if super::client_injected::tagged(payload) {
@@ -988,7 +990,8 @@ fn initializer_checks(
         if selector != "T" || !rebuild || !first.queued {
             continue;
         }
-        let forms = first.proxy.is_none() && first.lookup_class.is_none();
+        let forms =
+            first.proxy.is_none() && first.lookup_class.is_none() && first.species.is_none();
         let mut accepted = vec![first.requested.context("Missing initial definition")?];
         let mut repeats = 0;
         for _ in 0..TIMER_REPLAYS {
@@ -1003,7 +1006,11 @@ fn initializer_checks(
             if next.queued {
                 // Only plain method-handle forms are independent of proxy
                 // names and lookup hosts. Keep a route change as the last sample.
-                if !forms || next.proxy.is_some() || next.lookup_class.is_some() {
+                if !forms
+                    || next.proxy.is_some()
+                    || next.lookup_class.is_some()
+                    || next.species.is_some()
+                {
                     break;
                 }
                 accepted.push(request);
@@ -1123,7 +1130,7 @@ pub(crate) fn launch(
     let retry = forms.queued || (added > 0 && rebuild_checks);
     let report = json!({
         "schema":1,"scope":"assembly_client_startup_diagnostic","key":inputs.key,
-        "compiled_hidden_forms":plan.forms,"compiled_proxies":plan.proxies.entries,"retry_requested":retry,
+        "compiled_hidden_forms":plan.forms,"compiled_proxies":plan.proxies.entries,"compiled_species":plan.species.entries,"retry_requested":retry,
         "full_game_ready":false,"application_linked":false,"diagnostic_executed":true,
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"linker":linker,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
@@ -1817,10 +1824,18 @@ mod tests {
         stop.frames[1].method += 1;
         assert!(!can_capture(&stop, &plan, &proxy));
         stop.missing = Some("boom_m17".into());
-        let packets: [&[u8]; 3] = [&[], &wire, &service];
-        for (index, route) in [plan.chain.as_slice(), &plan.bind_chain, &plan.service_chain]
-            .into_iter()
-            .enumerate()
+        plan.species.chain = [(1, 2), (3, 4), (4, 8), (6, 9), (6, 10), (7, 12), (8, 13)];
+        let mut species = vec![0; super::super::client_hidden::TRAILER];
+        species.extend(super::super::client_species::tests::fixture());
+        let packets: [&[u8]; 4] = [&[], &wire, &service, &species];
+        for (index, route) in [
+            plan.chain.as_slice(),
+            &plan.bind_chain,
+            &plan.service_chain,
+            &plan.species.chain,
+        ]
+        .into_iter()
+        .enumerate()
         {
             stop.frames = route
                 .iter()

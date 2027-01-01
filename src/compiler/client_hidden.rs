@@ -6,7 +6,7 @@ use super::{
     client_graph::LinkInputs,
     client_injected as injected, client_lookup, client_natives, client_proxy as proxy,
     client_reflection::{member, offset},
-    client_service_lambda as service,
+    client_service_lambda as service, client_species as species,
     original_replay::ReplaySession,
     symbolic::JavaType,
     translation_ir::{self, Store},
@@ -366,7 +366,10 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
 // includes its lookup class ID, even when another host uses identical bytes.
 fn decode(bytes: &[u8]) -> Result<(Option<usize>, &[u8], ClassFile)> {
     ensure!(bytes.len() <= MAX_CLASS, "Oversized hidden class request");
-    if proxy::tagged(bytes) {
+    if species::tagged(bytes) {
+        let (_, raw, class) = species::parse(bytes)?;
+        Ok((None, raw, class))
+    } else if proxy::tagged(bytes) {
         let (_, raw, class) = proxy::Entry::parse(bytes)?;
         Ok((None, raw, class))
     } else if service::tagged(bytes) {
@@ -406,10 +409,9 @@ impl Sources {
         let mut paths = vec![];
         for entry in fs::read_dir(&result.directory)? {
             let path = entry?.path();
-            if path
-                .extension()
-                .is_some_and(|v| v == "class" || v == "bind" || v == "service" || v == "proxy")
-            {
+            if path.extension().is_some_and(|v| {
+                v == "class" || v == "bind" || v == "service" || v == "proxy" || v == "species"
+            }) {
                 ensure!(paths.len() < LIMIT, "Too many hidden sources");
                 paths.push(path);
             }
@@ -440,7 +442,9 @@ impl Sources {
         Ok(result)
     }
     fn path(&self, i: usize, bytes: &[u8]) -> PathBuf {
-        let ext = if proxy::tagged(bytes) {
+        let ext = if species::tagged(bytes) {
+            "species"
+        } else if proxy::tagged(bytes) {
             "proxy"
         } else if service::tagged(bytes) {
             "service"
@@ -482,23 +486,54 @@ impl Sources {
         let base = c.nodes.len();
         let first = c.methods;
         let mut next = first;
+        let mut chain = [(0, 0); 4];
+        for (pair, (class, name, sig, access)) in chain.iter_mut().zip(CHAIN) {
+            *pair = member(c, class, name, sig, access)?;
+        }
+        let mut species = species::Plan::read(c, &chain)?;
         let mut proxies = proxy::Plan::read(session)?;
         let mut forms = Vec::new();
         let mut invokers = BTreeMap::new();
         for (i, bytes) in self.bytes.iter().enumerate() {
             let site = u16::try_from(i + 1)?;
-            if proxy::tagged(bytes) {
-                let (entry, raw, source) = proxy::Entry::parse(bytes)?;
-                let owner = &c.nodes[proxies.chain[1].0];
+            if proxy::tagged(bytes) || species::tagged(bytes) {
+                // Named definitions keep their binary name and real parent.
+                let (raw, source, owner, loader, generator, source_id, jar_entry) =
+                    if species::tagged(bytes) {
+                        let (entry, raw, source) = species::parse(bytes)?;
+                        species.entries.insert(i, entry);
+                        (
+                            raw,
+                            source,
+                            &c.nodes[species.host],
+                            "bootstrap",
+                            species::GENERATOR,
+                            species::SOURCE,
+                            format!("species/{site}.class"),
+                        )
+                    } else {
+                        let (entry, raw, source) = proxy::Entry::parse(bytes)?;
+                        let profile = (
+                            raw,
+                            source,
+                            &c.nodes[proxies.chain[1].0],
+                            entry.loader_name(),
+                            proxy::GENERATOR,
+                            proxy::SOURCE,
+                            format!("proxy/{}/{site}.class", entry.module),
+                        );
+                        proxies.entries.insert(i, entry);
+                        profile
+                    };
                 let origin = ClassOrigin {
-                    loader: entry.loader_name().into(),
-                    binary_name: entry.name.clone(),
-                    source_id: proxy::SOURCE.into(),
-                    jar_entry: format!("proxy/{}/{site}.class", entry.module),
+                    loader: loader.into(),
+                    binary_name: source.name.replace('/', "."),
+                    source_id: source_id.into(),
+                    jar_entry,
                     java_class_major: source.major,
                     sha256: files::digest_bytes(raw).sha256,
                     generated: Some(Box::new(GeneratedOrigin {
-                        generator: proxy::GENERATOR.into(),
+                        generator: generator.into(),
                         abi: 1,
                         host_loader: owner.key.loader.clone(),
                         host_class: owner.key.name.clone(),
@@ -511,7 +546,6 @@ impl Sources {
                     translation_ir::lower_hidden(ClassFile::parse(raw)?, base + i, &origin, next)?;
                 next += ir.methods.len();
                 forms.push((ir, source));
-                proxies.entries.insert(i, entry);
                 continue;
             }
             let (host_id, raw, mut source) = decode(bytes)?;
@@ -567,12 +601,9 @@ impl Sources {
             forms.push((ir, source));
         }
         proxies.validate(&self.bytes)?;
+        species.validate(&self.bytes)?;
         session.append_forms(forms)?;
         let c = session.catalog();
-        let mut chain = [(0, 0); 4];
-        for (pair, (class, name, sig, access)) in chain.iter_mut().zip(CHAIN) {
-            *pair = member(c, class, name, sig, access)?;
-        }
         let mut bind_chain = chain;
         for (pair, (class, name, sig, access)) in bind_chain[2..].iter_mut().zip(injected::ROUTE) {
             *pair = member(c, class, name, sig, access)?;
@@ -586,6 +617,7 @@ impl Sources {
         let string = c.lookup("bootstrap", "java/lang/String")?;
         let class = c.lookup("bootstrap", "java/lang/Class")?;
         Ok(Plan {
+            species,
             proxies,
             invokers,
             bind_chain,
@@ -612,6 +644,7 @@ impl Sources {
 #[cfg_attr(test, derive(Default))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
+    pub species: species::Plan,
     pub proxies: proxy::Plan,
     pub native: (usize, usize),
     pub host: usize,
@@ -634,12 +667,19 @@ pub(super) struct Plan {
 
 impl Plan {
     fn count(&self, i: usize) -> usize {
-        self.proxies.entries.get(&i).map_or(2, |p| p.methods)
+        if self.species.entries.contains_key(&i) {
+            species::METHODS
+        } else {
+            self.proxies.entries.get(&i).map_or(2, |p| p.methods)
+        }
     }
     pub(super) fn end(&self) -> Result<usize> {
         ensure!(
             self.forms.len() <= LIMIT
                 && self.first <= 1_000_000
+                && self.species.entries.keys().all(|i| *i < self.forms.len()
+                    && !self.proxies.entries.contains_key(i)
+                    && !self.invokers.contains_key(i))
                 && self
                     .proxies
                     .entries
@@ -675,6 +715,23 @@ impl Plan {
             );
         }
         lookup.hidden_methods.extend(self.first..self.end()?);
+        for (&i, entry) in &self.species.entries {
+            let id = self.base + i;
+            let name = entry.name.replace('/', ".");
+            ensure!(
+                !lookup
+                    .builtin_names
+                    .values()
+                    .any(|(loader, n, _)| *loader == 0 && n == &name)
+                    && lookup
+                        .builtin_names
+                        .insert(id, (0, name, entry.sha256.clone()))
+                        .is_none()
+                    && lookup.classes.insert(id, entry.sha256.clone()).is_none()
+                    && lookup.species.insert(id),
+                "Bound species conflicts with another class"
+            );
+        }
         Ok(())
     }
 
@@ -687,6 +744,10 @@ impl Plan {
     ) -> Result<()> {
         ensure!(
             self.forms == sources.fingerprints()
+                && self.species.chain[..2] == self.chain[..2]
+                && classes
+                    .get(&self.species.host)
+                    .is_some_and(|n| n == species::HOST)
                 && self.bind_chain[..2] == self.chain[..2]
                 && self.service_chain[..2] == self.chain[..2]
                 && self.class_name < 1024
@@ -707,6 +768,7 @@ impl Plan {
                 && link.imports(&format!("boom_m{}", self.native.1)),
             "Different hidden definition inputs"
         );
+        self.species.validate(&sources.bytes)?;
         self.proxies.validate(&sources.bytes)?;
         self.end()?;
         ensure!(
@@ -718,6 +780,7 @@ impl Plan {
             "Missing proxy definition boundary"
         );
         client_natives::owner(store, self.host, HOST)?;
+        client_natives::owner(store, self.species.host, species::HOST)?;
         for ((cid, uid), (owner, name, desc, access)) in
             std::iter::once((self.native, (LOADER, "defineClass0", NATIVE, 0x108)))
                 .chain([(
@@ -726,6 +789,7 @@ impl Plan {
                 )])
                 .chain(self.proxies.chain.into_iter().zip(proxy::ROUTE))
                 .chain(self.chain.into_iter().zip(CHAIN))
+                .chain(self.species.chain.into_iter().skip(2).zip(species::ROUTE))
                 .chain(self.bind_chain.into_iter().skip(2).zip(injected::ROUTE))
                 .chain(self.service_chain.into_iter().skip(2).zip(service::ROUTE))
         {
@@ -749,7 +813,14 @@ impl Plan {
         for i in 0..self.forms.len() {
             let id = self.base + i;
             let site = (i + 1) as u16;
-            let name = if let Some(p) = self.proxies.entries.get(&i) {
+            let name = if let Some(e) = self.species.entries.get(&i) {
+                ensure!(
+                    link.defines(&format!("boom_s{id}_0"))
+                        && link.defines(&format!("boom_species_gate{id}")),
+                    "Missing bound species storage or publication flag"
+                );
+                e.name.clone()
+            } else if let Some(p) = self.proxies.entries.get(&i) {
                 ensure!(
                     (0..p.methods - 3).all(|f| link.defines(&format!("boom_s{id}_{f}"))),
                     "Missing proxy fields"
@@ -821,7 +892,11 @@ impl Plan {
             for slot in 0..self.forms.len() {
                 let id = self.base + slot;
                 refs.insert(format!("boom_class{id}"));
-                if !self.invokers.contains_key(&slot) && !self.proxies.entries.contains_key(&slot) {
+                if self.species.entries.contains_key(&slot) {
+                    refs.insert(format!("boom_species_gate{id}"));
+                } else if !self.invokers.contains_key(&slot)
+                    && !self.proxies.entries.contains_key(&slot)
+                {
                     refs.insert(format!("boom_s{id}_0"));
                 }
             }
@@ -855,6 +930,7 @@ impl Plan {
             };
             writeln!(ext, "EXTERN {name}:{kind}")?;
         }
+        self.species.validate(&sources.bytes)?;
         let proxy_kernel = self
             .proxies
             .kernel(self.base, &sources.bytes, self.byte_array)?;
@@ -867,7 +943,9 @@ impl Plan {
             let id = self.base + i;
             let scope = self.invokers.get(&i);
             ensure!(host == scope.map(|h| h.id), "Changed invoker scope");
-            let (name, storage) = if let Some(h) = scope {
+            let (name, storage) = if self.species.entries.contains_key(&i) {
+                (class.name, format!("OFFSET boom_species_gate{id}"))
+            } else if let Some(h) = scope {
                 let name = if service::tagged(bytes) {
                     ensure!(
                         class.name.strip_suffix(service::SUFFIX) == Some(h.name.as_str()),
@@ -887,7 +965,11 @@ impl Plan {
                 raw.len(),
                 name.len(),
                 slot_bit(i),
-                host.unwrap_or(self.host),
+                if self.species.entries.contains_key(&i) {
+                    self.species.host
+                } else {
+                    host.unwrap_or(self.host)
+                },
                 (i / 32) * 8
             )?;
             for (kind, raw) in [("name", name.as_bytes()), ("bytes", raw)] {
@@ -917,7 +999,13 @@ impl Plan {
         for (cid, method) in self.service_chain {
             writeln!(service_route, " DWORD {method},{cid}")?;
         }
+        let mut species_route = String::new();
+        for (cid, method) in self.species.chain {
+            writeln!(species_route, " DWORD {method},{cid}")?;
+        }
         let mut code = KERNEL
+            .replace("@HF_SPECIES_ROUTE@", &species_route)
+            .replace("@HF_SPECIES_PREFIX@", species::PREFIX)
             .replace("@HF_SERVICE_ROUTE@", &service_route)
             .replace("@HF_SERVICE_SUFFIX@", service::SUFFIX)
             .replace("@HF_BIND_ROUTE@", &bind_route)
@@ -929,6 +1017,7 @@ impl Plan {
         for (tag, v) in [
             ("COUNT", self.forms.len() - self.proxies.entries.len()),
             ("HOST", self.host),
+            ("SPECIES_HOST", self.species.host),
             ("CLASS_NAME", self.class_name),
             ("SUFFIX_LENGTH", injected::SUFFIX.len()),
             ("SERVICE_SUFFIX_LENGTH", service::SUFFIX.len()),
@@ -973,6 +1062,8 @@ pub(super) struct Observation {
     pub lookup_class: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<proxy::Entry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub species: Option<species::Entry>,
     pub queued: bool,
 }
 impl Observation {
@@ -1081,6 +1172,14 @@ impl Pending {
                 (u64::from(usage.matched) >> n) == 0 && usage.initialized & !usage.matched == 0,
                 "Invalid hidden slot usage"
             );
+            ensure!(
+                !plan
+                    .species
+                    .entries
+                    .keys()
+                    .any(|&slot| slot / 32 == i && usage.initialized & slot_bit(slot) != 0),
+                "Named species cannot initialize during definition"
+            );
             if i == 0 {
                 result.low = usage;
             } else if n != 0 {
@@ -1090,7 +1189,21 @@ impl Pending {
         if !bytes.is_empty() {
             ensure!(eligible, "Unexpected hidden source outside the generator");
             result.requested = Some(files::digest_bytes(bytes));
-            if proxy::tagged(bytes) {
+            if species::tagged(bytes) {
+                let Ok((entry, _, _)) = species::parse(bytes) else {
+                    return Ok(result);
+                };
+                let conflict = plan.species.entries.values().any(|e| e.name == entry.name)
+                    || self
+                        .classes
+                        .iter()
+                        .filter(|b| species::tagged(b))
+                        .any(|b| species::parse(b).is_ok_and(|(e, _, _)| e.name == entry.name));
+                result.species = Some(entry);
+                if conflict {
+                    return Ok(result);
+                }
+            } else if proxy::tagged(bytes) {
                 let Ok((entry, _, _)) = proxy::Entry::parse(bytes) else {
                     return Ok(result);
                 };

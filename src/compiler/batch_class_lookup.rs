@@ -157,6 +157,8 @@ pub struct Name {
     pub java_hash: u32,
     pub offset: usize,
     pub flags: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publication: Option<usize>,
 }
 #[derive(Serialize)]
 pub struct Initialization {
@@ -226,6 +228,10 @@ fn build(
         })
         .collect::<Result<_>>()?;
     let mut names = BTreeMap::<(u32, Vec<u16>), (usize, u32)>::new();
+    // Generated named bootstrap classes become visible to name lookup only
+    // after defineClass0 commits. Their arrays share the component gate.
+    let mut gates = BTreeMap::new();
+    let mut generated = BTreeMap::new();
     let owner_slot = |loader: &str| {
         if client {
             super::client_services::slot(loader)
@@ -237,7 +243,11 @@ fn build(
         let Some(loader) = owner_slot(&c.origin.loader) else {
             continue;
         };
-        if c.origin.generated.is_some() || c.key.name == "module-info" || c.access & 0x8000 != 0 {
+        let bound = client && c.origin.source_id == super::client_species::SOURCE;
+        if (c.origin.generated.is_some() && !bound)
+            || c.key.name == "module-info"
+            || c.access & 0x8000 != 0
+        {
             continue;
         }
         if let Some(t) = types.get(&id) {
@@ -248,10 +258,20 @@ fn build(
                 "Different lookup class type"
             );
         }
-        let key = (
+        let key: (u32, Vec<u16>) = (
             loader,
             c.key.name.replace('/', ".").encode_utf16().collect(),
         );
+        if bound {
+            ensure!(
+                loader == 0
+                    && types.contains_key(&id)
+                    && c.superclass == Some(super::client_species::parent(catalog, &c.origin)?),
+                "Invalid publication owner"
+            );
+            generated.insert(key.1.clone(), id);
+            gates.insert(id, id);
+        }
         ensure!(
             names
                 .insert(key, (id, u32::from(types.contains_key(&id))))
@@ -268,6 +288,11 @@ fn build(
             if !names.contains_key(&(loader, base.to_vec())) {
                 continue;
             }
+            if loader == 0
+                && let Some(&id) = generated.get(base)
+            {
+                gates.insert(t.id, id);
+            }
         } else {
             ensure!(loader == 0, "Invalid primitive array loader");
         }
@@ -280,6 +305,7 @@ fn build(
         .into_iter()
         .map(|((loader, utf16), (type_id, flags))| Name {
             type_id,
+            publication: gates.get(&type_id).copied(),
             java_hash: java_hash(&utf16),
             utf16,
             flags,
@@ -324,14 +350,25 @@ fn build(
     let class = methods[0].class_id;
     let loader = methods[1].class_id;
     let s = &strings.source_layout;
-    let abi = if client { 2 } else { 1 };
+    let abi = if !generated.is_empty() {
+        3
+    } else if client {
+        2
+    } else {
+        1
+    };
+    let publication = if abi == 3 {
+        "OFFSET boom_species_gates"
+    } else {
+        "0"
+    };
     let callback = if client {
         format!("OFFSET boom_m{}", load_class(catalog)?)
     } else {
         "0".to_owned()
     };
     let mut body = format!(
-        ".const\nALIGN 8\nPUBLIC boom_java_class_lookup_pool\nboom_java_class_lookup_pool DWORD 04A43464Eh,{abi},{capacity},{}\n QWORD OFFSET boom_java_class_pool,OFFSET boom_java_string_literal_pool,OFFSET boom_java_class_bootstrap_pool,OFFSET boom_java_class_lookup_rows\n QWORD OFFSET boom_java_class_initialization_map,OFFSET boom_heap_ptr\n DWORD {},{},{},0\n QWORD OFFSET boom_java_class_lookup_names\n DWORD {units_count},32,16,{class},{loader},1\n QWORD {callback},0\nPUBLIC boom_java_class_lookup_rows\nboom_java_class_lookup_rows LABEL BYTE\n",
+        ".const\nALIGN 8\nPUBLIC boom_java_class_lookup_pool\nboom_java_class_lookup_pool DWORD 04A43464Eh,{abi},{capacity},{}\n QWORD OFFSET boom_java_class_pool,OFFSET boom_java_string_literal_pool,OFFSET boom_java_class_bootstrap_pool,OFFSET boom_java_class_lookup_rows\n QWORD OFFSET boom_java_class_initialization_map,OFFSET boom_heap_ptr\n DWORD {},{},{},0\n QWORD OFFSET boom_java_class_lookup_names\n DWORD {units_count},32,16,{class},{loader},1\n QWORD {callback},{publication}\nPUBLIC boom_java_class_lookup_rows\nboom_java_class_lookup_rows LABEL BYTE\n",
         names.len(),
         s.value_offset,
         s.coder_offset,
@@ -340,13 +377,14 @@ fn build(
     for n in &names {
         writeln!(
             body,
-            " DWORD {},{},0{:08X}h,{},{},{}\n QWORD 0",
+            " DWORD {},{},0{:08X}h,{},{},{}\n QWORD {}",
             n.offset,
             n.utf16.len(),
             n.java_hash,
             n.type_id,
             n.flags,
-            n.loader
+            n.loader,
+            n.publication.map_or(0, |id| id + 1)
         )?;
     }
     body.push_str(
@@ -364,6 +402,26 @@ fn build(
             );
             body.push('\n');
         }
+    }
+    if abi == 3 {
+        // Row+24 is a bounded, one-based owner ID, never a guest pointer.
+        body.push_str(".data\nALIGN 4\nboom_species_gates LABEL DWORD\n");
+        let mut at = 0;
+        for id in generated.values().copied().collect::<BTreeSet<_>>() {
+            ensure!(id >= at && id < capacity, "Invalid class definition gate");
+            if id > at {
+                writeln!(body, " DWORD {} DUP(0)", id - at)?;
+            }
+            writeln!(
+                body,
+                "PUBLIC boom_species_gate{id}\nboom_species_gate{id} DWORD 0"
+            )?;
+            at = id + 1;
+        }
+        if at < capacity {
+            writeln!(body, " DWORD {} DUP(0)", capacity - at)?;
+        }
+        body.push_str(".const\n");
     }
     for m in &methods {
         body.push_str(&native_adapter(

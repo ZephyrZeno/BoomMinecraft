@@ -86,6 +86,7 @@ pub(super) struct Roots {
     pub hidden_methods: Ids,
     pub holder_methods: Ids,
     pub species_factories: Ids,
+    pub species: Ids,
     pub value_conversions: Ids,
     pub certificate_extensions: Ids,
     pub variable_methods: Ids,
@@ -113,6 +114,7 @@ impl Default for Roots {
             hidden_methods: Ids::new(),
             holder_methods: Ids::new(),
             species_factories: Ids::new(),
+            species: Ids::new(),
             value_conversions: Ids::new(),
             certificate_extensions: Ids::new(),
             variable_methods: Ids::new(),
@@ -533,6 +535,26 @@ impl Roots {
         }
     }
 
+    // Group verification runs before LinkInputs::extend. A gate must be
+    // exported by this group, not by an earlier object with the same name.
+    pub(super) fn verify_species_exports(&self, exports: &BTreeSet<String>) -> Result<()> {
+        let expected = self
+            .species
+            .iter()
+            .map(|id| format!("boom_species_gate{id}"))
+            .collect::<BTreeSet<_>>();
+        let actual = exports
+            .iter()
+            .filter(|s| s.starts_with("boom_species_gate"))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        ensure!(
+            actual == expected,
+            "Different class lookup publication exports"
+        );
+        Ok(())
+    }
+
     pub(super) fn verify_map(
         &self,
         zip: &mut ZipArchive<Cursor<Vec<u8>>>,
@@ -552,6 +574,19 @@ impl Roots {
             java_hash: u32,
             offset: usize,
             loader: u32,
+            publication: Option<usize>,
+        }
+        let mut generated = BTreeMap::new();
+        for &id in &self.species {
+            let Some((0, name, _)) = self.builtin_names.get(&id) else {
+                anyhow::bail!("Missing generated bootstrap name");
+            };
+            ensure!(
+                generated
+                    .insert(name.encode_utf16().collect::<Vec<_>>(), id)
+                    .is_none(),
+                "Duplicate generated class name"
+            );
         }
         let mut named = Ids::new();
         let mut class_names = BTreeSet::new();
@@ -572,6 +607,20 @@ impl Roots {
             );
             next += row.utf16.len();
             prev = Some(key);
+            let base = if row.flags == 3 {
+                super::batch_class_lookup::named_component(&row.utf16)?
+            } else {
+                Some(row.utf16.as_slice())
+            };
+            let expected = if row.loader == 0 {
+                base.and_then(|s| generated.get(s)).copied()
+            } else {
+                None
+            };
+            ensure!(
+                row.publication == expected,
+                "Different class publication owner"
+            );
             if row.flags == 3 {
                 ensure!(
                     !self.builtin_names.contains_key(&row.type_id)
@@ -579,7 +628,7 @@ impl Roots {
                         && link.defines(&format!("boom_t{}", row.type_id)),
                     "Lookup array shadows class or lacks a type"
                 );
-                if let Some(base) = super::batch_class_lookup::named_component(&row.utf16)? {
+                if let Some(base) = base {
                     components.insert((row.loader, base.to_vec()));
                 } else {
                     ensure!(row.loader == 0, "Primitive array has a non-bootstrap owner");
@@ -698,6 +747,21 @@ impl Roots {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_gates_are_owned_by_the_lookup_object() -> Result<()> {
+        let roots = Roots {
+            species: Ids::from([90001]),
+            ..Default::default()
+        };
+        let mut defs = BTreeSet::from(["boom_java_class_lookup_pool".to_owned()]);
+        assert!(roots.verify_species_exports(&defs).is_err());
+        defs.insert("boom_species_gate90001".into());
+        roots.verify_species_exports(&defs)?;
+        defs.insert("boom_species_gate90002".into());
+        assert!(roots.verify_species_exports(&defs).is_err());
+        Ok(())
+    }
 
     #[test]
     fn array_name_lookup_requires_a_nameable_leaf_class() -> Result<()> {

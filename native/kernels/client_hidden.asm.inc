@@ -1,4 +1,4 @@
-; ClassLoader.defineClass0 for LambdaForms and caller-bound hidden classes. A candidate is
+; ClassLoader.defineClass0 for LambdaForms, injected classes and named species. A candidate is
 ; private until this call supplies the matching bytes and real class data.
 @HF_IMPORTS@
 .const
@@ -9,6 +9,10 @@ hf_bind_route LABEL DWORD
 @HF_BIND_ROUTE@
 hf_service_route LABEL DWORD
 @HF_SERVICE_ROUTE@
+hf_species_route LABEL DWORD
+@HF_SPECIES_ROUTE@
+hf_species_prefix BYTE "@HF_SPECIES_PREFIX@"
+ALIGN 8
 hf_table LABEL BYTE
 @HF_TABLE@
 @HF_BYTES@
@@ -116,6 +120,14 @@ hf_define PROC PRIVATE FRAME
  lea rcx,boom_trace_pool
  mov rdx,rbx
  call boom_trace_head
+ cmp DWORD PTR [rsi+64],4 ; strong, named, no initial class data
+ jne hf_hidden_route
+ cmp DWORD PTR [rsi+56],0
+ jne hf_stop_here
+ mov r11d,7
+ lea r10,hf_species_route
+ jmp hf_route_ready
+hf_hidden_route:
  cmp DWORD PTR [rsi+56],1
  jne hf_stop_here
  mov r11d,4
@@ -158,6 +170,8 @@ hf_caller:
  cmp DWORD PTR [rbx],0
  jne hf_stop_here
  mov DWORD PTR [rsp+40],eax
+ cmp DWORD PTR [rsi+64],4
+ je hf_species
  cmp DWORD PTR [rsi+64],10
  jne hf_application
  ; Null bootstrap loader and protection domain, hidden + VM annotations.
@@ -198,6 +212,53 @@ hf_name_byte:
  inc ecx
  cmp ecx,r8d
  jb hf_name_byte
+ jmp hf_classfile
+
+hf_species:
+ ; Only ClassSpecializer on the real BoundMethodHandle bootstrap mirror.
+ cmp eax,@HF_SPECIES_HOST@
+ jne hf_stop_here
+ cmp QWORD PTR [rsi],0
+ jne hf_stop_here
+ cmp QWORD PTR [rsi+48],0
+ jne hf_stop_here
+ cmp QWORD PTR [rsi+72],0
+ jne hf_stop_here
+ mov rdx,QWORD PTR [rsi+16]
+ call hf_compact
+ test rax,rax
+ jz hf_stop_here
+ mov r14,rax
+ mov r8,QWORD PTR [rax-16]
+ cmp r8,SIZEOF hf_species_prefix
+ jbe hf_stop_here
+ cmp r8,SIZEOF hf_species_prefix+250
+ ja hf_stop_here
+ lea rdx,hf_species_prefix
+ xor ecx,ecx
+hf_species_byte:
+ mov al,BYTE PTR [rdx+rcx]
+ cmp al,BYTE PTR [r14+rcx]
+ jne hf_stop_here
+ inc ecx
+ cmp ecx,SIZEOF hf_species_prefix
+ jb hf_species_byte
+hf_species_arg:
+ mov al,BYTE PTR [r14+rcx]
+ cmp al,'L'
+ je hf_species_next
+ cmp al,'I'
+ je hf_species_next
+ cmp al,'J'
+ je hf_species_next
+ cmp al,'F'
+ je hf_species_next
+ cmp al,'D'
+ jne hf_stop_here
+hf_species_next:
+ inc ecx
+ cmp ecx,r8d
+ jb hf_species_arg
  jmp hf_classfile
 
 hf_application:
@@ -364,6 +425,27 @@ ENDIF
  ; No free specialization. Send only the bounded classfile to the
  ; launcher after terminating this diagnostic through its normal path.
  lea rdx,hf_capture
+ cmp DWORD PTR [rsi+64],4
+ jne hf_hidden_capture
+ ; Keep the actual name argument alongside the bytes. The compiler checks
+ ; it against this_class, fields, method descriptors and all instructions.
+ mov r8d,DWORD PTR [r14-16]
+ lea eax,[r8+r13+8]
+ cmp eax,65535
+ ja hf_stop_here
+ mov DWORD PTR [rdx],053435053h ; SPCS
+ mov DWORD PTR [rdx+4],r8d
+ add rdx,8
+ xor ecx,ecx
+hf_species_copy:
+ mov al,BYTE PTR [r14+rcx]
+ mov BYTE PTR [rdx+rcx],al
+ inc ecx
+ cmp ecx,r8d
+ jb hf_species_copy
+ add rdx,r8
+ jmp hf_copy_start
+hf_hidden_capture:
  cmp DWORD PTR [rsi+64],10
  je hf_copy_start
  cmp r13d,65535-8
@@ -384,9 +466,9 @@ hf_copy:
  inc ecx
  cmp ecx,r13d
  jb hf_copy
- cmp DWORD PTR [rsi+64],10
- je hf_report_size
- add r13d,8
+ lea rax,hf_capture
+ sub rdx,rax
+ add r13d,edx
 hf_report_size:
  mov DWORD PTR [hf_report+4],r13d
  jmp hf_stop_here
@@ -415,6 +497,14 @@ hf_claim:
  cmp DWORD PTR [rcx+8],0
  jne hf_failed
  mov rcx,QWORD PTR [r15+24]
+ cmp DWORD PTR [rsi+64],4
+ jne hf_check_data
+ test rcx,rcx
+ jz hf_failed
+ cmp DWORD PTR [rcx],0
+ jne hf_failed
+ jmp hf_load_mirror
+hf_check_data:
  cmp DWORD PTR [rsi+64],10
  jne hf_no_static
  test rcx,rcx
@@ -455,6 +545,10 @@ hf_load_mirror:
  mov r8,QWORD PTR [rcx+rdx]
  cmp QWORD PTR [rdi+rdx],r8
  jne hf_failed
+ ; defineClass(false) leaves BMH_SPECIES and the original ClassState
+ ; untouched. Java links the species data after the mirror is returned.
+ cmp DWORD PTR [rsi+64],4
+ je hf_leave
  lea rcx,boom_provider_access_pool
  mov edx,DWORD PTR [rsp+40]
  mov r8,QWORD PTR [rsi+48]
@@ -502,6 +596,18 @@ hf_leave:
  jnz hf_zero
  cmp DWORD PTR [rbx],0
  jne hf_zero
+ cmp DWORD PTR [rsi+64],4
+ jne hf_restore
+ test rdi,rdi
+ jz hf_zero
+ cmp QWORD PTR [rbx+16],0
+ jne hf_zero
+ ; Publish a named class and its array together, only after leaving the
+ ; native frame successfully. The initialized bit remains clear.
+ mov rcx,QWORD PTR [r15+24]
+ mov eax,1
+ xchg DWORD PTR [rcx],eax
+hf_restore:
  mov rdx,QWORD PTR [rsp+32]
  mov QWORD PTR [rbx+4],rdx
  mov rax,rdi

@@ -243,6 +243,17 @@ pub(super) fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
         );
         return Ok(&owner.origin.source_id);
     }
+    if n.origin.source_id == super::client_species::SOURCE {
+        ensure!(
+            super::client_species::parent(catalog, &n.origin)? == host
+                && host < id
+                && n.superclass == Some(host)
+                && n.access == 0x30
+                && n.origin.binary_name == n.key.name.replace('/', "."),
+            "Invalid bound species mirror"
+        );
+        return Ok(&owner.origin.source_id);
+    }
     if n.origin.source_id == super::client_hidden::SOURCE {
         ensure!(
             host < id
@@ -524,7 +535,8 @@ pub(super) fn generate(
                     module,
                     t.kind != 0
                         && catalog.nodes[t.id].origin.generated.is_some()
-                        && catalog.nodes[t.id].origin.source_id != super::client_proxy::SOURCE,
+                        && catalog.nodes[t.id].origin.source_id != super::client_proxy::SOURCE
+                        && catalog.nodes[t.id].origin.source_id != super::client_species::SOURCE,
                 ),
                 raw_access: access,
                 major,

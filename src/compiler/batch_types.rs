@@ -171,6 +171,13 @@ impl Universe {
                         .as_ref()
                         .is_some_and(|g| g.site == site)
                 }
+                super::client_species::SOURCE => {
+                    super::client_species::parent(catalog, &node.origin)?;
+                    node.origin
+                        .generated
+                        .as_ref()
+                        .is_some_and(|g| g.site == site)
+                }
                 super::client_proxy::SOURCE => {
                     super::client_proxy::module(catalog, &node.origin)?;
                     node.origin

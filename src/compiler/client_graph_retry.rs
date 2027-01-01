@@ -134,6 +134,9 @@ impl Replay {
         const MARKER: &[u8] = b"$$BoomHidden";
         data.windows(MARKER.len()).any(|s| s == MARKER)
             || data.windows(b"jdk/proxy".len()).any(|s| s == b"jdk/proxy")
+            || data
+                .windows(crate::compiler::client_species::PREFIX.len())
+                .any(|s| s == crate::compiler::client_species::PREFIX.as_bytes())
     }
 
     fn matches(wave: &Wave, needed: &Ids, base: usize, first: usize, prior: &RetryPacks) -> bool {
@@ -402,6 +405,7 @@ mod tests {
         use crate::compiler::{client_hidden, client_injected};
         for alias in [
             client_hidden::alias(2),
+            format!("{}LI", crate::compiler::client_species::PREFIX),
             client_injected::alias("p/Host", 7),
             crate::compiler::client_service_lambda::alias("p/Host", 8),
         ] {
