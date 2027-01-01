@@ -760,6 +760,14 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 用相同输入单独链接的计时器程序做了八次跟踪，每次都通过了三次引用读取和一次引用写入。随后 Log4j 的 `PluginBuilder.validateFields` 读取布尔字段，JDK 请求生成 `java/lang/invoke/LambdaForm$BMH`。另三次独立检查均确认了该名称。[汇编入口](../native/kernels/client_hidden.asm.inc)和[编译器](../src/compiler/client_hidden.rs)当前只接受 `$MH` 和 `$DMH` 这两种 LambdaForm 名称，因而在 `ClassLoader.defineClass0` 停止，未将该请求加入队列。普通无账号入口仍在 `Main.main` 的必填参数检查处停止。
 
+### 绑定方法句柄的参数转发
+
+遇到 `LambdaForm$BMH` 时，[汇编入口](../native/kernels/client_hidden.asm.inc)先检查名称长度，再比较全名。由于它与 `$DMH` 的名称等长，两个候选仍需分别验证。[编译器](../src/compiler/client_hidden.rs)只接受 `reinvoke` 中从 `BoundMethodHandle$Species_L.argL0` 取出目标、转换成 `MethodHandle` 并按原参数顺序调用 `invokeBasic` 的路径。它核对局部变量槽、字段类型、调用描述符和返回指令，保留原始方法与类初始化代码。
+
+四次独立采样得到相同的 812 字节定义。随后打包版从 70 份定义开始，自动收集并编入了这份 `$BMH` 和另一份 898 字节的 `$MH`，新增四个汇编方法体。两次重编各复用 1,645 / 1,646 个依赖包。最终映像中有 507,411 个方法体，原版客户端仍覆盖 68,224 / 71,190 个方法。运行时加载后有 2,209 个未解析符号。
+
+在最后一轮输入上独立跟踪五次，每次都完成了三个布尔字段访问器的创建和三次布尔值读取，Log4j 的 `PluginBuilder.validateFields` 正常返回。新定义完成了初始化，跟踪中未调用两份新定义的转发方法，也未执行布尔字段写入。计时器检查随后在 `MethodHandleAccessorFactory.slotCount` 偏移 62 调用 `Executable.getModifiers()` 时报告错误 20。无账号 `Main.main` 仍停在必填参数检查。563 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

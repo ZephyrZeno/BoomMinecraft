@@ -28,6 +28,10 @@ use std::{
 pub(super) const GENERATOR: &str = "jdk-lambda-form";
 pub(super) const SOURCE: &str = "boom:lambda-form-v1";
 pub(super) const HOST: &str = "java/lang/invoke/LambdaForm";
+const MH: &str = "java/lang/invoke/LambdaForm$MH";
+const DMH: &str = "java/lang/invoke/LambdaForm$DMH";
+const BMH: &str = "java/lang/invoke/LambdaForm$BMH";
+const SPECIES_L: &str = "java/lang/invoke/BoundMethodHandle$Species_L";
 const LOADER: &str = "java/lang/ClassLoader";
 const NATIVE: &str = "(Ljava/lang/ClassLoader;Ljava/lang/Class;Ljava/lang/String;[BIILjava/security/ProtectionDomain;ZILjava/lang/Object;)Ljava/lang/Class;";
 const CHAIN: [(&str, &str, &str, u16); 4] = [
@@ -103,21 +107,21 @@ fn local(op: &super::symbolic::Instruction, base: u8, short: u8, index: usize) -
         && op.operand == super::symbolic::Operand::Local(index as u16)
 }
 
-// Prove the Java forwarding sequence without replacing it. Static init
-// needs its JDK barrier, while a delegate must dispatch getTarget virtually.
+// Preserve the original JDK lookup. Direct handles need a MemberName,
+// delegates call getTarget and bound reinvokers read Species_L.argL0.
 fn forwarding_form(class: &ClassFile) -> Result<()> {
     use super::symbolic::{MethodType, decode_stream};
     const MEMBER: &str = "java/lang/invoke/MemberName";
     const DELEGATING: &str = "java/lang/invoke/DelegatingMethodHandle";
     const HANDLE: &str = "java/lang/invoke/MethodHandle";
     let method = &class.methods[0];
-    let delegate = class.name == "java/lang/invoke/LambdaForm$MH";
-    let (link, instance) = match (delegate, method.name.as_str()) {
-        (true, "delegate") => ("invokeBasic", false),
-        (false, "invokeStatic" | "invokeStaticInit") => ("linkToStatic", false),
-        (false, "invokeSpecial") => ("linkToSpecial", true),
-        (false, "invokeVirtual") => ("linkToVirtual", true),
-        (false, "invokeInterface") => ("linkToInterface", true),
+    let (link, instance, receiver_type) = match (class.name.as_str(), method.name.as_str()) {
+        (MH, "delegate") => ("invokeBasic", false, Some(DELEGATING)),
+        (BMH, "reinvoke") => ("invokeBasic", false, Some(SPECIES_L)),
+        (DMH, "invokeStatic" | "invokeStaticInit") => ("linkToStatic", false, None),
+        (DMH, "invokeSpecial") => ("linkToSpecial", true, None),
+        (DMH, "invokeVirtual") => ("linkToVirtual", true, None),
+        (DMH, "invokeInterface") => ("linkToInterface", true, None),
         _ => anyhow::bail!("Unknown forwarding LambdaForm"),
     };
     let code = method.code.as_ref().context("No forwarding form code")?;
@@ -133,7 +137,7 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
         "Invalid forwarding form signature or frame"
     );
     let instructions = decode_stream(&code.bytes)?;
-    let (handle, get, save, load, cast, args, call, ret) = if delegate {
+    let (handle, get, save, load, cast, args, call, ret) = if let Some(expected) = receiver_type {
         let [
             handle,
             receiver,
@@ -146,13 +150,13 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
             ret,
         ] = instructions.as_slice()
         else {
-            anyhow::bail!("Incomplete delegate form")
+            anyhow::bail!("Incomplete invokeBasic form")
         };
         ensure!(
             receiver.opcode == 0xc0
                 && class.constant_class(receiver.constant().context("Missing receiver cast")?)?
-                    == DELEGATING,
-            "Different delegate receiver"
+                    == expected,
+            "Different invokeBasic receiver"
         );
         (handle, get, save, load, cast, args, call, ret)
     } else {
@@ -161,11 +165,16 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
         };
         (handle, get, save, load, cast, args, call, ret)
     };
-    let invocation = if delegate { 0xb6 } else { 0xb8 };
-    let target_type = if delegate { HANDLE } else { MEMBER };
+    let bound = class.name == BMH;
+    let (invocation, target_type) = if receiver_type.is_some() {
+        (0xb6, HANDLE)
+    } else {
+        (0xb8, MEMBER)
+    };
+    let lookup = if bound { 0xb4 } else { invocation };
     ensure!(
         local(handle, 0x19, 0x2a, 0)
-            && get.opcode == invocation
+            && get.opcode == lookup
             && local(save, 0x3a, 0x4b, slots)
             && args.len() + 1 == sig.parameters.len()
             && local(load, 0x19, 0x2a, slots)
@@ -175,9 +184,15 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
             && call.opcode == invocation,
         "Invalid LambdaForm forwarding sequence"
     );
-    let (owner, name, desc) =
-        class.method_reference(get.constant().context("No target lookup")?)?;
-    let expected = if delegate {
+    let constant = get.constant().context("No target lookup")?;
+    let (owner, name, desc) = if bound {
+        class.field_reference(constant)?
+    } else {
+        class.method_reference(constant)?
+    };
+    let expected = if bound {
+        (SPECIES_L, "argL0", "Ljava/lang/Object;")
+    } else if receiver_type.is_some() {
         (DELEGATING, "getTarget", "()Ljava/lang/invoke/MethodHandle;")
     } else {
         let getter = if method.name == "invokeStaticInit" {
@@ -220,7 +235,7 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
     let (owner, name, desc) =
         class.method_reference(call.constant().context("No forwarding call")?)?;
     let mut forwarded = MethodType::parse(&desc)?;
-    if !delegate {
+    if receiver_type.is_none() {
         ensure!(
             forwarded.parameters.pop() == Some(JavaType::Object(MEMBER.into())),
             "Missing direct MemberName"
@@ -249,10 +264,7 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
         class.major == 65
             && class.access == 0x30
             && class.super_name == "java/lang/Object"
-            && matches!(
-                class.name.as_str(),
-                "java/lang/invoke/LambdaForm$DMH" | "java/lang/invoke/LambdaForm$MH"
-            )
+            && matches!(class.name.as_str(), MH | DMH | BMH)
             && class.nest_host.is_none()
             && class.nest_members.is_none()
             && class.interface_names.is_empty()
@@ -276,8 +288,8 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
         "Unsupported LambdaForm members"
     );
     match (class.name.as_str(), m.name.as_str()) {
-        ("java/lang/invoke/LambdaForm$MH", "invoke") => {}
-        ("java/lang/invoke/LambdaForm$MH", "collector") => collector::verify(&class)?,
+        (MH, "invoke") => {}
+        (MH, "collector") => collector::verify(&class)?,
         _ => forwarding_form(&class)?,
     }
     let init_code = init.code.as_ref().context("No LambdaForm initializer")?;
@@ -1143,13 +1155,14 @@ pub(super) mod tests {
         body: &[u8],
     ) -> Vec<u8> {
         let mut bytes = fixture();
-        let collector = name == "collector";
+        let field_lookup = matches!(name, "collector" | "reinvoke");
         let mut pos = 10;
         for id in 1..=13 {
             let n = u16::from_be_bytes([bytes[pos + 1], bytes[pos + 2]]) as usize;
             let text = match id {
-                1 if collector || name == "delegate" => "java/lang/invoke/LambdaForm$MH",
-                1 => "java/lang/invoke/LambdaForm$DMH",
+                1 if matches!(name, "collector" | "delegate") => MH,
+                1 if name == "reinvoke" => BMH,
+                1 => DMH,
                 9 => name,
                 10 => descriptor,
                 _ => {
@@ -1189,7 +1202,7 @@ pub(super) mod tests {
             24,
             0,
             25,
-            if collector { 9 } else { 10 },
+            if field_lookup { 9 } else { 10 },
             0,
             30,
             0,
@@ -1511,6 +1524,121 @@ pub(super) mod tests {
         class.rebind_hidden_self(&alias(1))?;
         assert_eq!(class.methods[0].code.as_ref().unwrap().bytes, body);
         assert!(observe(&trailer(0, 0, &bytes), &Plan::default(), &s, true)?.queued);
+        Ok(())
+    }
+
+    const BOUND_WRITE: &[u8] = &[
+        0x2a, 0xc0, 0, 30, 0xb4, 0, 34, 0x4e, 0x2d, 0xc0, 0, 31, 0x2b, 0x1c, 0xb6, 0, 36, 0xb1,
+    ];
+
+    fn bound_fixture(args: &str, result: &str, locals: u16, body: &[u8]) -> Vec<u8> {
+        method_fixture(
+            "reinvoke",
+            &format!("(Ljava/lang/Object;{args}){result}"),
+            [
+                SPECIES_L,
+                "argL0",
+                "Ljava/lang/Object;",
+                "java/lang/invoke/MethodHandle",
+                "java/lang/invoke/MethodHandle",
+                "invokeBasic",
+                &format!("({args}){result}"),
+            ],
+            locals,
+            body,
+        )
+    }
+
+    #[test]
+    fn bound_reinvokers_keep_field_load_argument_slots_and_invoke_basic() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let id = "a".repeat(64);
+        let sources = Sources::read(dir.path(), &id)?;
+        let mut pending = Pending::default();
+        let mut plan = Plan {
+            base: 170,
+            first: 320,
+            ..Default::default()
+        };
+        // A bound setter, a wide call and a getter with no user arguments.
+        let wide = [
+            0x2a, 0xc0, 0, 30, 0xb4, 0, 34, 0x3a, 5, 0x19, 5, 0xc0, 0, 31, 0x1f, 0x29, 0xb6, 0, 36,
+            0xaf,
+        ];
+        let getter = [
+            0x2a, 0xc0, 0, 30, 0xb4, 0, 34, 0x4c, 0x2b, 0xc0, 0, 31, 0xb6, 0, 36, 0xb0,
+        ];
+        for (args, result, locals, body) in [
+            ("Ljava/lang/Object;I", "V", 4, BOUND_WRITE),
+            ("JD", "D", 6, wide.as_slice()),
+            ("", "Ljava/lang/Object;", 2, getter.as_slice()),
+        ] {
+            let bytes = bound_fixture(args, result, locals, body);
+            let mut c = parse(&bytes)?;
+            c.rebind_hidden_self(&alias(1))?;
+            assert_eq!(c.field_reference(21)?.0, alias(1));
+            assert_eq!(c.field_reference(34)?.0, SPECIES_L);
+            assert_eq!(c.method_reference(36)?.2, format!("({args}){result}"));
+            assert_eq!(c.methods[0].code.as_ref().unwrap().bytes, body);
+            let packet = trailer(0, 0, &bytes);
+            assert!(pending.observe(&packet, &plan, &sources, false).is_err());
+            assert!(pending.observe(&packet, &plan, &sources, true)?.queued);
+            assert!(!pending.observe(&packet, &plan, &sources, true)?.queued);
+        }
+        assert_eq!(pending.publish(&sources)?, 3);
+        let saved = Sources::read(dir.path(), &id)?;
+        plan.forms = saved.fingerprints();
+        assert_eq!(plan.forms.len(), 3);
+        let kernel = plan.kernel(&saved)?;
+        assert!(kernel.contains("OFFSET boom_class172,OFFSET boom_s172_0"));
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_bound_reinvokers_are_not_queued() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let sources = Sources::read(dir.path(), &"b".repeat(64))?;
+        let args = "Ljava/lang/Object;I";
+        let mut bad = vec![bound_fixture(args, "V", 3, BOUND_WRITE)];
+        for (index, value) in [
+            (0, 0x2b),
+            (3, 31),
+            (4, 0xb6),
+            (6, 36),
+            (7, 0x4d),
+            (8, 0x2b),
+            (11, 30),
+            (12, 0x2c),
+            (13, 0x1b),
+            (14, 0xb8),
+            (17, 0xac),
+        ] {
+            let mut body = BOUND_WRITE.to_owned();
+            body[index] = value;
+            bad.push(bound_fixture(args, "V", 4, &body));
+        }
+        for (text, replacement) in [
+            (BMH, DMH),
+            (SPECIES_L, "java/lang/invoke/BoundMethodHandle$Species_I"),
+            ("argL0", "argL1"),
+            ("invokeBasic", "invokeExact"),
+            ("(Ljava/lang/Object;I)V", "(Ljava/lang/Object;J)V"),
+            ("(Ljava/lang/Object;I)V", "(Ljava/lang/Object;I)I"),
+        ] {
+            let mut bytes = bound_fixture(args, "V", 4, BOUND_WRITE);
+            let i = bytes
+                .windows(text.len())
+                .position(|v| v == text.as_bytes())
+                .unwrap();
+            bytes[i..i + text.len()].copy_from_slice(replacement.as_bytes());
+            bad.push(bytes);
+        }
+        for bytes in bad {
+            ClassFile::parse(&bytes)?;
+            assert!(parse(&bytes).is_err());
+            assert!(!observe(&trailer(0, 0, &bytes), &Plan::default(), &sources, true)?.queued);
+        }
+        assert!(!sources.directory.exists());
         Ok(())
     }
 

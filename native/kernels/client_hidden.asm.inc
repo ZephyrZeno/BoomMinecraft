@@ -13,6 +13,7 @@ hf_table LABEL BYTE
 @HF_TABLE@
 @HF_BYTES@
 hf_dmh BYTE "java/lang/invoke/LambdaForm$DMH"
+hf_bmh BYTE "java/lang/invoke/LambdaForm$BMH"
 hf_mh BYTE "java/lang/invoke/LambdaForm$MH"
 hf_suffix BYTE "@HF_SUFFIX@"
 hf_service_suffix BYTE "@HF_SERVICE_SUFFIX@"
@@ -178,11 +179,16 @@ hf_caller:
  mov r14,rax
  mov r8,QWORD PTR [rax-16]
  lea rdx,hf_mh
- cmp r8,30
+ cmp r8,SIZEOF hf_mh
  je hf_name_check
- lea rdx,hf_dmh
- cmp r8,31
+ cmp r8,SIZEOF hf_dmh
  jne hf_stop_here
+ ; DMH and BMH are equal in length. Select a candidate only after the
+ ; length check, then compare every byte including the class prefix.
+ lea rdx,hf_dmh
+ cmp BYTE PTR [r14+28],'B'
+ jne hf_name_check
+ lea rdx,hf_bmh
 hf_name_check:
  xor ecx,ecx
 hf_name_byte:
