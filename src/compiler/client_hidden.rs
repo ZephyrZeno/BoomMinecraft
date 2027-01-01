@@ -961,6 +961,12 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    // Every child sees the same image. Reservations from earlier children
+    // still count against the limit on the next image.
+    pub(super) fn has_capacity(&self, plan: &Plan) -> bool {
+        plan.forms.len() + self.classes.len() < LIMIT
+    }
+
     pub(super) fn publish(self, sources: &Sources) -> Result<usize> {
         let count = self.classes.len();
         if count == 0 {
@@ -1059,7 +1065,7 @@ impl Pending {
             }
             // Do not admit a repeat unless every byte-identical reservation was
             // used by a separate definition. A failure must not trigger a loop.
-            if slots + self.classes.len() < LIMIT
+            if self.has_capacity(plan)
                 && !self.classes.iter().any(|b| b == bytes)
                 && decode(bytes).is_ok()
                 && sources
@@ -1703,6 +1709,19 @@ pub(super) mod tests {
         out.resize(TRAILER, 0);
         out.extend(body);
         out
+    }
+
+    #[test]
+    fn unpublished_sibling_definitions_count_against_the_class_limit() {
+        let mut plan = Plan::default();
+        let source = fixture();
+        plan.forms.resize(LIMIT - 2, files::digest_bytes(&source));
+        let mut pending = Pending::default();
+        assert!(pending.has_capacity(&plan));
+        pending.classes.push(source.clone());
+        assert!(pending.has_capacity(&plan));
+        pending.classes.push(source);
+        assert!(!pending.has_capacity(&plan));
     }
 
     #[test]

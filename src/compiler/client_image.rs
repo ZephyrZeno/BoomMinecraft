@@ -945,10 +945,11 @@ fn validate_route(selector: &str, stop: &Stop) -> Result<()> {
     Ok(())
 }
 
-// The timer can request different classes in fresh processes with the same
-// image. Keep the first observation intact, then try to discover a second
-// source before rebuilding. Never replay Main or change the linked slot map.
-const TIMER_REPLAYS: usize = 3;
+// Different runs of the same timer initializer can generate several distinct
+// argument conversion forms. Bound both total work and consecutive repeats.
+// Main is never replayed and every child uses the same linked slot map.
+const TIMER_REPLAYS: usize = 9;
+const TIMER_REPEATS: usize = 3;
 
 fn initializer_checks(
     targets: [Initializer; 3],
@@ -958,7 +959,10 @@ fn initializer_checks(
     sources: &client_hidden::Sources,
     mut child: impl FnMut(&str) -> Result<(Stop, Vec<u8>)>,
 ) -> Result<(Vec<Value>, Vec<Value>)> {
-    let mut check = |selector: &str, target: Initializer| -> Result<_> {
+    let mut check = |selector: &str,
+                     target: Initializer,
+                     pending: &mut client_hidden::Pending|
+     -> Result<_> {
         let (result, bytes) = child(selector)?;
         validate_route(selector, &result)?;
         let observation =
@@ -979,18 +983,39 @@ fn initializer_checks(
     let mut primary = Vec::with_capacity(3);
     let mut replays = Vec::new();
     for (selector, target) in [("L", log), ("S", switch), ("T", timer)] {
-        let (record, first) = check(selector, target)?;
+        let (record, first) = check(selector, target, pending)?;
         primary.push(record);
-        if selector == "T" && rebuild && first.queued && plan.forms.len() + 1 < client_hidden::LIMIT
-        {
-            for _ in 0..TIMER_REPLAYS {
-                let (record, next) = check(selector, target)?;
-                replays.push(record);
-                // Only a repeated request warrants another sample. A new
-                // class, a different stop or a completed check ends the batch.
-                if next.requested != first.requested {
+        if selector != "T" || !rebuild || !first.queued {
+            continue;
+        }
+        let forms = first.proxy.is_none() && first.lookup_class.is_none();
+        let mut accepted = vec![first.requested.context("Missing initial definition")?];
+        let mut repeats = 0;
+        for _ in 0..TIMER_REPLAYS {
+            if !pending.has_capacity(plan) {
+                break;
+            }
+            let (record, next) = check(selector, target, pending)?;
+            replays.push(record);
+            let Some(request) = next.requested else {
+                break;
+            };
+            if next.queued {
+                // Only plain method-handle forms are independent of proxy
+                // names and lookup hosts. Keep a route change as the last sample.
+                if !forms || next.proxy.is_some() || next.lookup_class.is_some() {
                     break;
                 }
+                accepted.push(request);
+                repeats = 0;
+            } else if accepted.contains(&request) {
+                repeats += 1;
+                if repeats == TIMER_REPEATS {
+                    break;
+                }
+            } else {
+                // A different, unaccepted request needs its own diagnostic.
+                break;
             }
         }
     }
@@ -1611,6 +1636,14 @@ mod tests {
                 let mut data = [0u8; REPORT_BYTES];
                 let (exit, site, body) = match request {
                     b'H' | b'X' => (86, 1, client_hidden::tests::fixture()),
+                    b'1'..=b'9' => {
+                        // Different valid max_stack declarations on the same invoke body.
+                        let mut body = client_hidden::tests::fixture();
+                        let at = body.windows(2).position(|s| s == [0x2a, 0xb0]).unwrap();
+                        assert_eq!(body[at - 7], 1);
+                        body[at - 7] += request - b'0';
+                        (86, 1, body)
+                    }
                     b'P' => (86, 2, super::super::client_proxy::tests::fixture()),
                     b'-' => (91, 0, vec![]),
                     _ => unreachable!(),
@@ -1628,7 +1661,7 @@ mod tests {
                 }
                 let mut stop = decode(&data, exit as i32, &["boom_m17".into(), "boom_m18".into()])?;
                 let chain: &[(usize, usize)] = match request {
-                    b'H' => &plan.chain,
+                    b'H' | b'1'..=b'9' => &plan.chain,
                     b'P' | b'X' => &plan.proxies.chain,
                     _ => &[],
                 };
@@ -1678,11 +1711,55 @@ mod tests {
     }
 
     #[test]
+    fn timer_batches_count_duplicates_of_any_accepted_form_and_reset_on_progress() -> Result<()> {
+        let (checks, extra, next) = replay_case(true, b"HH1H12H21")?;
+        assert_eq!(next.len(), 3);
+        let rows = std::iter::once(&checks[2]).chain(&extra);
+        for ((index, queued), row) in [
+            (0, true),
+            (0, false),
+            (1, true),
+            (0, false),
+            (1, false),
+            (2, true),
+            (0, false),
+            (2, false),
+            (1, false),
+        ]
+        .into_iter()
+        .zip(rows)
+        {
+            assert_eq!(row["hidden_forms"]["requested"], json!(next[index]));
+            assert_eq!(row["hidden_forms"]["queued"], queued);
+        }
+        assert_eq!(extra.len(), 8);
+        let (_, extra, next) = replay_case(true, b"H1P")?;
+        assert_eq!((extra.len(), next.len()), (2, 3));
+        let (_, extra, next) = replay_case(true, b"H1-")?;
+        assert_eq!((extra.len(), next.len()), (2, 2));
+        assert!(replay_case(true, b"H1X").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn timer_batches_end_at_the_replay_limit_even_with_all_new_forms() -> Result<()> {
+        let (_, extra, next) = replay_case(true, b"H123456789")?;
+        assert_eq!(extra.len(), TIMER_REPLAYS);
+        assert_eq!(next.len(), TIMER_REPLAYS + 1);
+        assert!(
+            extra
+                .iter()
+                .all(|row| row["hidden_forms"]["queued"] == true)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn initializer_replays_are_bounded_and_validate_each_child() -> Result<()> {
         assert!(replay_case(false, b"H")?.1.is_empty());
         assert!(replay_case(true, b"-")?.1.is_empty());
-        let (_, extra, next) = replay_case(true, &[b'H'; TIMER_REPLAYS + 1])?;
-        assert_eq!(extra.len(), TIMER_REPLAYS);
+        let (_, extra, next) = replay_case(true, &[b'H'; TIMER_REPEATS + 1])?;
+        assert_eq!(extra.len(), TIMER_REPEATS);
         assert_eq!(next.len(), 1);
         let (checks, extra, next) = replay_case(true, b"H-")?;
         assert_eq!(checks[2]["completed"], false);
