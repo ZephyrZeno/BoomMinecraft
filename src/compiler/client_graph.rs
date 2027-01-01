@@ -239,6 +239,19 @@ impl LinkInputs {
             }
             needed.retain(|id| seen.insert(*id));
         }
+        if needed.is_empty() {
+            // Resolve module services last so existing packs stay stable.
+            // A class literal may already have retained this owner's default
+            // constructor, but a named module can supply a distinct factory.
+            for (&owner, target) in &lookup.module_providers {
+                self.reflective.insert(owner);
+                needed.insert(target.method);
+                if classes.insert(owner) {
+                    needed.extend(init(owner)?);
+                }
+            }
+            needed.retain(|id| seen.insert(*id));
+        }
         Ok(())
     }
     pub(super) fn native_methods(&self) -> Result<Ids> {
@@ -1299,6 +1312,45 @@ mod tests {
             link.extend_reflection(
                 &roots,
                 [("lit", 7)].into_iter(),
+                &mut needed,
+                &mut seen,
+                &mut classes,
+                |id| {
+                    inits.push(id);
+                    Ok(Ids::from([id * 10 + 1]))
+                },
+            )?;
+            assert_eq!(needed, expected);
+        }
+        assert_eq!(inits, [7, 8]);
+        assert_eq!(link.reflective, Ids::from([7, 8, 9]));
+        Ok(())
+    }
+
+    #[test]
+    fn module_providers_follow_existing_roots_and_retain_distinct_factories() -> Result<()> {
+        let mut roots = client_lookup::Roots::default();
+        roots.providers.log4j.constructors.insert(7, 70);
+        for (owner, method, factory) in [(7, 72, true), (8, 80, false), (9, 90, false)] {
+            roots.module_providers.insert(
+                owner,
+                super::super::client_module_services::Target {
+                    module: "jdk.example".into(),
+                    services: BTreeSet::from(["api/Spi".into()]),
+                    method,
+                    factory,
+                },
+            );
+        }
+        let mut link = LinkInputs::default();
+        let mut seen = Ids::from([90]);
+        let mut classes = Ids::from([9]);
+        let mut inits = vec![];
+        for expected in [Ids::from([70, 71]), Ids::from([72, 80, 81]), Ids::new()] {
+            let mut needed = Ids::new();
+            link.extend_reflection(
+                &roots,
+                std::iter::empty(),
                 &mut needed,
                 &mut seen,
                 &mut classes,

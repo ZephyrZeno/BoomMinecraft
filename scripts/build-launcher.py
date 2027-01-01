@@ -45,6 +45,16 @@ def build(root,output,cargo,rustc,csc,target_dir,javac,assembler,linker,sdk_lib,
     output.mkdir(parents=True)
     try:
         env=dict(os.environ);env['RUSTC']=str(rustc);env.pop('RUSTC_WRAPPER',None);env.pop('RUSTC_WORKSPACE_WRAPPER',None)
+        # The Windows Rust distribution may already contain the COFF linker.
+        # Record it as a build input. Do not take an executable from PATH or
+        # an inherited override when packaging the client compiler.
+        env.pop('BOOM_CLIENT_LLD',None)
+        env.pop('BOOM_CLIENT_LLD_SHA256',None)
+        lld=rustc.parent.parent/'lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe'
+        if lld.is_file():
+            tool=artifact(lld)
+            inputs.append(tool)
+            env.update(BOOM_CLIENT_LLD=tool['path'],BOOM_CLIENT_LLD_SHA256=tool['digest']['sha256'])
         args=[cargo,'build','--release','--locked','--bin','boom','--target-dir',target_dir,'--jobs',str(jobs)]
         if offline:args.append('--offline')
         with (output/'cargo.log').open('xb') as out,(output/'cargo.err').open('xb') as err:

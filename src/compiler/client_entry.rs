@@ -9,7 +9,6 @@ use crate::{
     assembly_cache,
     files::{self, FileDigest},
     jdk,
-    jdk_classes::ClassInputs,
     lock::InputLock,
     startup::ClientJarEntry,
     tools,
@@ -446,17 +445,15 @@ pub(crate) fn prepare(
     );
     input.verify()?;
     let store = Store::open(&ir, &input.fingerprint)?;
-    ensure!(
-        ClassInputs::read(&catalog, input)?.fingerprint() == store.jdk_fingerprint,
-        "Different client JDK"
-    );
+    let module_services =
+        super::client_module_services::Scan::read(&catalog, input, &store.jdk_fingerprint)?;
     let requested = requests(&store, entry)?;
     let assembler = tools::msvc_command("ml64.exe")?;
     let identity = |sources: &super::client_hidden::Sources| -> Result<(String, String)> {
         // The retry may extend only the hidden-class suffix. Pin everything
         // else separately, including the compiler, assembler and IR index.
         let base = files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v49",
+            "client-entry-graph-v50",
             super::client_jimage::modules(&input.java)?,
             &root,
             entry,
@@ -478,7 +475,7 @@ pub(crate) fn prepare(
     fs::create_dir_all(&cache)?;
     jdk::plain_chain(&cache)?;
     let path = cache.join(format!("{key}.json"));
-    let mut lookup = super::client_lookup::Roots::read(&store, input)?;
+    let mut lookup = super::client_lookup::Roots::read(&store, input, module_services)?;
     if path.try_exists()? {
         jdk::plain_chain(&path)?;
         let receipt: Receipt = serde_json::from_slice(&fs::read(&path)?)?;

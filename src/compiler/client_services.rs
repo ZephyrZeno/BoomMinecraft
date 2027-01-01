@@ -85,7 +85,7 @@ struct Candidate {
     lookup: bool,
 }
 
-fn constructor(access: u16, methods: &[MethodHeader]) -> Option<usize> {
+pub(super) fn constructor(access: u16, methods: &[MethodHeader]) -> Option<usize> {
     if access & 0x601 != 1 {
         return None;
     }

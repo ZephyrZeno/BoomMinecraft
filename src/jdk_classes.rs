@@ -215,6 +215,9 @@ impl SystemClasses {
         .sha256)
     }
     pub fn read(manifest: &Path, inputs: &InputLock) -> Result<Self> {
+        Ok(Self::read_with_snapshot(manifest, inputs)?.0)
+    }
+    fn read_with_snapshot(manifest: &Path, inputs: &InputLock) -> Result<(Self, Snapshot)> {
         jdk::plain_chain(manifest)?;
         ensure!(
             fs::metadata(manifest)?.len() <= 64 * 1024 * 1024,
@@ -260,7 +263,7 @@ impl SystemClasses {
                 && catalog.classes.contains_key("java.lang.String"),
             "Incomplete system class catalog"
         );
-        Ok(catalog)
+        Ok((catalog, snapshot))
     }
     pub fn read_class(&self, manifest: &Path, name: &str) -> Result<(Vec<u8>, ClassOrigin)> {
         let origin = self
@@ -295,12 +298,21 @@ pub enum ClassInputs {
 }
 impl ClassInputs {
     pub fn read(manifest: &Path, inputs: &InputLock) -> Result<Self> {
+        Ok(Self::read_with_snapshot(manifest, inputs)?.0)
+    }
+    // Return the same module graph checked against the catalog and system
+    // image. A second, independent manifest read could select different inputs.
+    pub(crate) fn read_with_snapshot(
+        manifest: &Path,
+        inputs: &InputLock,
+    ) -> Result<(Self, Option<Snapshot>)> {
         let raw: serde_json::Value = serde_json::from_slice(&fs::read(manifest)?)?;
         match raw.get("mode").and_then(|v| v.as_str()) {
             Some("resolved_system_classes") => {
-                Ok(Self::System(SystemClasses::read(manifest, inputs)?))
+                let (system, snapshot) = SystemClasses::read_with_snapshot(manifest, inputs)?;
+                Ok((Self::System(system), Some(snapshot)))
             }
-            None => Ok(Self::Base(JdkBase::read(manifest, inputs)?)),
+            None => Ok((Self::Base(JdkBase::read(manifest, inputs)?), None)),
             _ => bail!("Unknown JDK class input provider"),
         }
     }

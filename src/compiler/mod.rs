@@ -59,6 +59,7 @@ mod client_lookup;
 mod client_memory;
 mod client_metadata;
 mod client_methods;
+mod client_module_services;
 mod client_modules;
 mod client_natives;
 mod client_nesting;

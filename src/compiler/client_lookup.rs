@@ -5,7 +5,7 @@ use super::{
     batch_catalog::{Header, MethodHeader},
     client_calls,
     client_graph::LinkInputs,
-    client_process, client_services,
+    client_module_services, client_process, client_services,
     translation_ir::Store,
 };
 use anyhow::{Result, ensure};
@@ -35,6 +35,7 @@ pub(super) struct Roots {
     pub classes: BTreeMap<usize, String>,
     pub builtin_names: BTreeMap<usize, (u32, String, String)>,
     pub providers: client_services::Providers,
+    pub module_providers: client_module_services::Targets,
     pub domains: super::client_domains::Plan,
     pub load_class: Option<usize>,
     pub early: [usize; EARLY.len()],
@@ -59,6 +60,7 @@ impl Default for Roots {
             classes: BTreeMap::new(),
             builtin_names: BTreeMap::new(),
             providers: client_services::Providers::default(),
+            module_providers: Default::default(),
             domains: Default::default(),
             load_class: None,
             early: [0; EARLY.len()],
@@ -96,7 +98,11 @@ pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16
 impl Roots {
     // Reconstruct the same inventory on cold and cached launches. Reading the
     // headers checks the shard and individual payload digests at the same time.
-    pub(super) fn read(store: &Store, input: &crate::lock::InputLock) -> Result<Self> {
+    pub(super) fn read(
+        store: &Store,
+        input: &crate::lock::InputLock,
+        mut module_services: client_module_services::Scan,
+    ) -> Result<Self> {
         let mut providers = client_services::Scan::read(input)?;
         let mut signed = super::client_signers::Entries::default();
         let mut result = Self::default();
@@ -128,6 +134,7 @@ impl Roots {
                     let slot = client_services::slot(&h.origin.loader)
                         .ok_or_else(|| anyhow::anyhow!("Unknown built-in class loader"))?;
                     providers.capture(&h)?;
+                    module_services.capture(&h)?;
                     ensure!(
                         result
                             .builtin_names
@@ -215,6 +222,7 @@ impl Roots {
         signed.verify()?;
         result.domains = std::mem::take(&mut providers.domains);
         result.providers = providers.finish();
+        result.module_providers = module_services.finish()?;
         result.variable_methods = variables.finish();
         for (id, value) in result.early.iter_mut().zip(early) {
             *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
@@ -458,6 +466,16 @@ impl Roots {
             );
             Ok(())
         })?;
+        for (owner, target) in &self.module_providers {
+            let id = target.method;
+            ensure!(
+                link.reflective.contains(owner)
+                    && link.defines(&format!("boom_m{id}"))
+                    && link.defines(&format!("boom_m{id}_body")),
+                "Missing module provider entry {id} for {}",
+                target.module
+            );
+        }
         for (owner, id) in &self.providers.log4j.constructors {
             ensure!(
                 link.reflective.contains(owner)

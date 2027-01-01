@@ -419,13 +419,61 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
     Ok(())
 }
 
+#[derive(Serialize)]
+struct Linker {
+    tool: &'static str,
+    digest: FileDigest,
+}
+
+// LLD writes the final PE without the large temporary allocation of link.exe.
+// Use only the linker pinned by the launcher build. A standalone compiler or
+// a relocated package without that tool retains the existing MSVC route.
+fn client_linker(msvc: Command, lld: Option<(&Path, &str)>) -> Result<(Command, Linker)> {
+    if let Some((path, expected)) = lld {
+        ensure!(
+            path.is_absolute() && path.ends_with("rust-lld.exe"),
+            "Invalid packaged client linker"
+        );
+        if path.try_exists()? {
+            jdk::plain_chain(path)?;
+            let digest = files::digest(path)?;
+            ensure!(digest.sha256 == expected, "Changed packaged client linker");
+            let mut cmd = Command::new(path);
+            cmd.args(["-flavor", "link", "/threads:2"]);
+            // Use the same MSVC and Windows SDK library search paths.
+            for (key, value) in msvc.get_envs() {
+                if let Some(value) = value {
+                    cmd.env(key, value);
+                } else {
+                    cmd.env_remove(key);
+                }
+            }
+            return Ok((
+                cmd,
+                Linker {
+                    tool: "rust-lld.exe",
+                    digest,
+                },
+            ));
+        }
+    }
+    let digest = files::digest(Path::new(msvc.get_program()))?;
+    Ok((
+        msvc,
+        Linker {
+            tool: "link.exe",
+            digest,
+        },
+    ))
+}
+
 fn link(
     dir: &Path,
     inputs: &LaunchInputs,
     runtime: &Runtime,
     body: &str,
     missing: &[String],
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, Linker)> {
     assemble_entry(dir, inputs, body, missing)?;
     let mut rsp = "entry.obj\n".to_owned();
     for (path, digest) in &inputs.objects {
@@ -451,7 +499,10 @@ fn link(
         files::digest(&dll)? == runtime.dll_digest,
         "Changed client runtime"
     );
-    let mut cmd = tools::msvc_command("link.exe")?;
+    let lld = option_env!("BOOM_CLIENT_LLD")
+        .map(Path::new)
+        .zip(option_env!("BOOM_CLIENT_LLD_SHA256"));
+    let (mut cmd, linker) = client_linker(tools::msvc_command("link.exe")?, lld)?;
     hidden(&mut cmd);
     let result = cmd
         .current_dir(dir)
@@ -486,7 +537,11 @@ fn link(
     }
     let exe = dir.join("client.exe");
     jdk::plain_chain(&exe)?;
-    Ok(exe)
+    ensure!(
+        files::digest(Path::new(cmd.get_program()))? == linker.digest,
+        "Client linker changed during linking"
+    );
+    Ok((exe, linker))
 }
 
 #[derive(Debug, Serialize)]
@@ -871,7 +926,7 @@ pub(crate) fn launch(
     let args = arguments(input, &work.path().join("game"))?;
     let heap_mib = memory_mib.min(1024);
     let body = source(inputs, &missing, &args, heap_mib)?;
-    let exe = link(work.path(), inputs, &runtime, &body, &missing)?;
+    let (exe, linker) = link(work.path(), inputs, &runtime, &body, &missing)?;
     let size = fs::metadata(&exe)?.len();
     // Verify the exact file again after a potentially long compile/link.
     let module = super::client_jimage::modules(&input.java)?;
@@ -957,7 +1012,7 @@ pub(crate) fn launch(
         "compiled_hidden_forms":plan.forms,"compiled_proxies":plan.proxies.entries,"retry_requested":retry,
         "full_game_ready":false,"application_linked":false,"diagnostic_executed":true,
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
-        "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
+        "image_bytes":size,"linker":linker,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
         "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
         "initializer_checks":checks,"hidden_forms_added":added,
         "hidden_forms":forms,"early_classes":inputs.early,"unresolved":missing,"missing_method":method,"exception_class":exception,"stop":stop
@@ -991,6 +1046,42 @@ pub(crate) fn launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_linker_uses_only_the_pinned_tool_and_preserves_sdk_paths() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ms = tmp.path().join("link.exe");
+        let lld = tmp.path().join("rust-lld.exe");
+        fs::write(&ms, "msvc")?;
+        let msvc = || {
+            let mut cmd = Command::new(&ms);
+            cmd.env("LIB", "sdk libraries");
+            cmd
+        };
+        let sha = files::digest_bytes(b"lld").sha256;
+        let pinned = Some((lld.as_path(), sha.as_str()));
+        for tool in [None, pinned] {
+            let (cmd, info) = client_linker(msvc(), tool)?;
+            assert_eq!(cmd.get_program(), ms.as_os_str());
+            assert_eq!(info.tool, "link.exe");
+            assert_eq!(info.digest, files::digest(&ms)?);
+        }
+        fs::write(&lld, "lld")?;
+        let (cmd, info) = client_linker(msvc(), pinned)?;
+        assert_eq!(cmd.get_program(), lld.as_os_str());
+        assert_eq!(info.tool, "rust-lld.exe");
+        assert_eq!(info.digest.sha256, sha);
+        assert!(cmd.get_args().eq(["-flavor", "link", "/threads:2"]));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "LIB" && v == Some("sdk libraries".as_ref()))
+        );
+        assert!(client_linker(msvc(), Some((&ms, &sha))).is_err());
+        fs::write(&lld, "different")?;
+        assert!(client_linker(msvc(), pinned).is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_known_java_sites_can_be_terminal() -> Result<()> {
         let exports = BTreeSet::from(["boom_heap_create".to_owned()]);

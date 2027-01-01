@@ -647,9 +647,23 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 本轮与上一版共享全部 1,629 个依赖目标文件。加载运行时后，未解析符号从 2,225 降至 2,223。两次隔离跟踪都显示，`CLDRLocaleProviderAdapter` 通过 `ServiceLoader` 反射构造 `sun.util.resources.cldr.provider.CLDRLocaleDataMetaInfo` 时，已有类初始化器和无参构造声明，但构造方法体未纳入镜像。`DirectMethodHandle$Holder.newInvokeSpecial` 偏移 15 的 `linkToSpecial` 因此没有可用目标。
 
+### JDK 模块服务与反射构造
+
+[BoomAOT](../src/compiler/client_module_services.rs) 从已经核验的 JDK 模块图读取服务绑定，按 `module-info.class` 的 `provides` 声明查找实现。每个实现必须与类目录中的模块、类加载器、二进制名及原始类摘要匹配。多个模块使用同一实现时只保留一份入口。命名模块的公开静态 `provider()` 工厂优先，否则保留公开无参构造方法。实际的服务选择、类型检查和初始化仍由原版 JDK 代码执行。
+
+[依赖分析](../src/compiler/client_graph.rs)在普通调用、类字面量和 Log4j 插件的依赖处理完成后追加这些入口，继续翻译它们的依赖。缓存复用时重新构造服务清单，检查对应的类状态、入口符号和汇编方法体。
+
+本机 JDK 的 41 种服务共涉及 128 个实现类。镜像中可调用的构造入口由 50 个增至 128 个，其中 46 个实现类还生成了类初始化方法。新增 7 个依赖包包含 139 个方法体，原有 1,629 个依赖包全部通过硬链接复用。这些数字只统计编译和链接结果。
+
+打包版首次构建和缓存复用均链接了 2,110 个目标文件。镜像包含 507,121 个方法体、264 个原生方法适配和 339,938 个调用入口。核对原版客户端 JAR 后，方法覆盖仍为 68,224 / 71,190，字节码覆盖为 3,137,653 / 3,186,167 字节。仍有 2,223 个未解析符号，其中 122 个方法需要 Vulkan 适配。无账号执行 `Main.main` 仍因缺少 `accessToken` 停在参数检查，尚未显示主菜单。
+
+两次隔离跟踪中，计时器初始化都通过 `ServiceLoader` 调用了 `CLDRLocaleDataMetaInfo` 的构造方法且正常返回。随后，Log4j 的 `PatternParser.createConverter` 在偏移 598 处调用 `Method.invoke`。最早的失败出现在 `Unsafe.shouldBeInitialized0` 查询 `ThreadNamePatternConverter` 时，该类缺少初始化状态记录。核对本地 Log4j 插件清单后，45 个 `converter` 实现类中仅 6 个有类状态记录。此处是隔离诊断结果，与无账号主入口的停点分开记录。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
+
+[打包脚本](../scripts/build-launcher.py)会检查构建所用的 Windows x64 Rust 工具链是否附带 `rust-lld.exe`。若有，打包时记录它的路径和摘要，启动时通过 LLD 的 COFF 模式链接 MASM 目标文件，使用两个链接线程。若工具缺失或独立构建时未指定该工具，继续使用 MSVC `link.exe`。已记录的工具内容发生变化时中止链接。启动记录的 `linker` 字段保存本次实际使用的工具名和摘要。
 
 汇编入口先创建堆并绑定字符串常量池，打开 JDK 模块文件并初始化可写堆外内存池，再按顺序初始化 `String`、`System`、`Class`、`ThreadGroup`、`Thread`、`Module`、`UnsafeConstants` 和 `java.lang.reflect.Method`。这让 `AccessibleObject` 能在首次读取反射服务前完成注册。
 
