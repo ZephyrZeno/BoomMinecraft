@@ -701,6 +701,16 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 首次构建和缓存复用均在 Log4j 的 `Interpolator.handleError` 记录警告时，经 `Thread.getStackTrace` 请求尚未接入的 `StackTraceElement.initStackTraceElements`。普通无账号启动没有运行隔离检查，仍在 `Main.main` 的必填参数校验处抛出 `MissingRequiredOptionsException`，尚未显示主菜单。
 
+### 将异常堆栈转换为 StackTraceElement 数组
+
+`Throwable.fillInStackTrace` 保存了方法标识和字节码偏移。`Throwable.getStackTrace` 还要把这些记录转换为 Java 可读取的堆栈元素。客户端将 Java 21 的 `StackTraceElement.initStackTraceElements` 绑定到[汇编实现](../native/providers/stack_trace_elements.asm.inc)，通过已翻译的 `Class.getName` 和 `ClassLoader.getName` 取得名称，并读取当前类所属模块和版本。
+
+[编译器](../src/compiler/client_stack_elements.rs)扫描原始类文件时一并提取 `SourceFile` 和行号表。每个方法增加两个 32 位索引，每个行号区间用一个 32 位数保存字节码偏移和行号。[汇编查找代码](../native/kernels/client_stack_elements.asm.inc)复用现有访问控制表、栈帧和方法名字典，按需在当前线程栈上展开一条 64 字节记录。缺少行号时返回 `-1`，原生方法返回 `-2`。
+
+打包版的 507,447 条栈帧记录共用 1,881,210 个行号区间。对照原版客户端、`java.base`、Mojang 日志库及 Log4j 的类文件，逐项核验了 124,838 个方法的源文件和行号区间，其中包含客户端已翻译的全部 68,224 个方法。多版本 JAR 使用 Java 21 实际选择的条目。
+
+两次独立的计时器初始化跟踪均生成 29 个堆栈元素，行号逐帧吻合，首帧为 `Thread.getStackTrace`（`Thread.java` 第 2451 行）。冷启动和缓存复用都推进至 Log4j 写出警告时所需的 `FileOutputStream.writeBytes`。加载汇编运行时后仍有 2,213 个未解析符号。普通无账号启动仍停在 `Main.main` 的必填参数检查。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

@@ -639,6 +639,7 @@ pub(super) fn build(
     let mut states = vec![];
     let mut literals = vec![];
     let mut methods = vec![];
+    let mut sources = super::client_stack_elements::Sources::default();
     session.visit_classes(&owners, &ClassArchives::default(), |class, original| {
         reflection.capture(session, class.class_id, original)?;
         sites.calls.capture(class)?;
@@ -703,6 +704,7 @@ pub(super) fn build(
                 emitted,
                 |index| needs.traces.contains(&catalog.nodes[id].method_ids[index]),
             );
+            sources.capture(original, &catalog.nodes[id].method_ids, &records)?;
             for m in records {
                 if let Some(&access) = native_frames.get(&m.id) {
                     ensure!(
@@ -847,6 +849,7 @@ pub(super) fn build(
         &types,
         &strings,
         &methods,
+        sources,
         lookup,
         &domains,
         &link.lambda_hosts,

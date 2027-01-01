@@ -680,8 +680,11 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 246);
-        for (owner, name, desc, access, op) in super::super::client_inet::SPECS {
+        assert_eq!(specs.len(), 247);
+        for (owner, name, desc, access, op) in super::super::client_inet::SPECS
+            .into_iter()
+            .chain([super::super::client_stack_elements::SPEC])
+        {
             assert!(client_process::traced(owner, name));
             assert!(specs.iter().any(|s| s.group == client_process::GROUP
                 && s.owner == owner

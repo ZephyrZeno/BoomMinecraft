@@ -77,6 +77,7 @@ mod client_resolver;
 mod client_service_lambda;
 mod client_services;
 mod client_signers;
+mod client_stack_elements;
 mod client_stack_frames;
 mod client_stack_walk;
 mod client_storage;

@@ -10,7 +10,8 @@ use super::{
     batch_literals, batch_metadata, client_calls, client_domains, client_graph,
     client_inet as inet,
     client_metadata::{self, Group},
-    client_resolver as resolver, client_stack_walk as walk, inet_address,
+    client_resolver as resolver, client_stack_elements as elements, client_stack_walk as walk,
+    inet_address,
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -84,7 +85,8 @@ const ACCESS_DOMAIN: Spec = (
     0x10a,
     0,
 );
-const TRACED: [Spec; 8] = [
+const TRACED: [Spec; 9] = [
+    elements::SPEC,
     client_domains::NATIVE,
     ENV_NATIVE,
     ACCESS_DOMAIN,
@@ -151,9 +153,12 @@ pub(super) fn traced(owner: &str, name: &str) -> bool {
 
 fn owner_access(owner: &str) -> Result<u16> {
     match owner {
-        SIGNAL | ACCESS | client_domains::CLASS | inet_address::IPV4 | inet_address::IPV6 => {
-            Ok(0x31)
-        }
+        SIGNAL
+        | ACCESS
+        | client_domains::CLASS
+        | elements::OWNER
+        | inet_address::IPV4
+        | inet_address::IPV6 => Ok(0x31),
         ENVIRONMENT | walk::FACTORY | inet::IMPL4 | inet::IMPL6 => Ok(0x30),
         walk::WALKER => Ok(0x420),
         TIME_ZONE => Ok(0x421),
@@ -187,7 +192,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 50..53 wrap a failed initializer and build a later lookup error.
 // Slots 53..57 parse the network preference and decode the local host name.
 // Slots 57..62 construct addresses, report lookup failure, and encode names.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 62] = [
+// Slot 62 and the existing Class.getName at 44 serve StackTraceElement.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 63] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -418,6 +424,12 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 62] = [
         "java/lang/String",
         "concat",
         "(Ljava/lang/String;)Ljava/lang/String;",
+        1,
+    ),
+    (
+        "java/lang/ClassLoader",
+        "getName",
+        "()Ljava/lang/String;",
         1,
     ),
 ];
@@ -983,8 +995,8 @@ fn kernels(body: &mut String) {
     }
 }
 
-// Native bindings, access stack views, code sources, frame rows and UTF-16 text.
-pub(super) const UNITS: usize = 5;
+// Native bindings, access views, domains, walker rows, text and line tables.
+pub(super) const UNITS: usize = 6;
 
 pub(super) fn build(
     s: &ReplaySession<'_>,
@@ -992,6 +1004,7 @@ pub(super) fn build(
     types: &batch_metadata::Summary,
     strings: &batch_literals::Summary,
     frames: &[FrameMethod],
+    sources: elements::Sources,
     lookup: &super::client_lookup::Roots,
     lambdas: &[(usize, usize)],
     hosts: &client_domains::LambdaHosts,
@@ -1042,6 +1055,7 @@ pub(super) fn build(
     )?);
     inet::append(&mut body, s, strings, &ids[inet::CALLBACKS])?;
     resolver::append(&mut body, s, types, strings, ids)?;
+    let source_rows = sources.emit(&mut body, s, types, frames, ids)?;
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in specs() {
         let class_id = java(s.catalog(), owner)?;
@@ -1089,6 +1103,7 @@ pub(super) fn build(
                 ("boom_provider_access_pool", client_domains::SERVICE)
             }
             (ACCESS, _) => ("boom_provider_access_pool", "boom_provider_access_service"),
+            (elements::OWNER, _) => (elements::POOL, elements::SERVICE),
             _ => inet::binding(owner, name)?,
         };
         let adapter = if traced(owner, name) {
@@ -1127,6 +1142,7 @@ pub(super) fn build(
         )?,
         write_unit(&symbols, &dir.join("0003.asm"), 3, &stack.rows, false)?,
         write_unit(&symbols, &dir.join("0004.asm"), 4, &stack.text, false)?,
+        write_unit(&symbols, &dir.join("0005.asm"), 5, &source_rows, false)?,
     ];
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &records)?;
     client_metadata::assemble(&dir, index, units)
@@ -1181,6 +1197,7 @@ pub(super) fn verify(
     walk::verify(defs, refs)?;
     inet::verify(defs, refs)?;
     resolver::verify(defs, refs)?;
+    elements::verify(defs, refs)?;
     for api in ENV_IMPORTS {
         ensure!(
             refs.contains(api),
@@ -1214,6 +1231,7 @@ pub(super) fn verify(
         .chain(&ids[inet::CALLBACKS])
         .chain(&ids[resolver::CALLBACKS])
         .chain(resolver::EXCEPTIONS.map(|i| &ids[i]))
+        .chain(elements::NAMES.map(|i| &ids[i]))
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs

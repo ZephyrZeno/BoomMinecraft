@@ -17,6 +17,8 @@ EXTERN boom_java_string_intern_pool:BYTE
 PUBLIC boom_stack_trace_elements_initialize
 .code
 
+IFNDEF STE_COMPACT
+STE_LOCAL_BYTES EQU 104
 ; Lookup is bounded and read-only; it uses no Context and changes no metadata.
 ste_find_method PROC PRIVATE
  mov r8,QWORD PTR [rcx+56]
@@ -43,6 +45,10 @@ ste_find_missing:
 ste_find_done:
  ret
 ste_find_method ENDP
+ELSE
+; The client expands one Method64 on the stack at rsp+64.
+STE_LOCAL_BYTES EQU 136
+ENDIF
 
 ; Context, pool, UTF16*, units -> fresh normal String, then canonical intern.
 ste_text PROC PRIVATE FRAME
@@ -93,8 +99,8 @@ boom_stack_trace_elements_initialize PROC FRAME
  .pushreg r14
  push r15
  .pushreg r15
- sub rsp,104
- .allocstack 104
+ sub rsp,STE_LOCAL_BYTES
+ .allocstack STE_LOCAL_BYTES
  .endprolog
  mov rbx,rcx
  mov r12,r8
@@ -211,6 +217,9 @@ ste_frame:
  mov DWORD PTR [rsp+40],edx
  shr rdx,32
  mov rcx,r12
+IFDEF STE_COMPACT
+ lea r8,[rsp+64]
+ENDIF
  call ste_find_method
  test rax,rax
  jz ste_missing
@@ -263,12 +272,20 @@ ste_frame:
 ste_line:
  cmp edx,ecx
  jae ste_identity
+IFDEF STE_COMPACT
+ movzx eax,WORD PTR [r8+rdx*4]
+ELSE
  mov eax,DWORD PTR [r8+rdx*8]
+ENDIF
  cmp eax,DWORD PTR [r14+12]
  jae ste_bad
  cmp eax,DWORD PTR [rsp+40]
  ja ste_identity
+IFDEF STE_COMPACT
+ movzx eax,WORD PTR [r8+rdx*4+2]
+ELSE
  mov eax,DWORD PTR [r8+rdx*8+4]
+ENDIF
  mov DWORD PTR [rsp+44],eax
  inc edx
  jmp ste_line
@@ -432,7 +449,7 @@ ste_missing:
  mov DWORD PTR [rbx],20
 ste_return:
  xor eax,eax
- add rsp,104
+ add rsp,STE_LOCAL_BYTES
  pop r15
  pop r14
  pop r13

@@ -41,17 +41,24 @@ impl<'a> Dictionary<'a> {
         if let Some(&at) = self.index.get(text) {
             return Ok(at);
         }
-        let count = text.encode_utf16().count();
-        ensure!((1..=65535).contains(&count), "Invalid frame string");
-        let at = u32::try_from(self.words.len())?;
-        self.words.push(count as u32);
-        let mut units = text.encode_utf16().map(u32::from);
-        while let Some(low) = units.next() {
-            self.words.push(low | (units.next().unwrap_or(0) << 16));
-        }
+        ensure!(!text.is_empty(), "Invalid frame string");
+        let at = pack_text(&mut self.words, text)?;
         self.index.insert(text, at);
         Ok(at)
     }
+}
+
+// Both method names and SourceFile values are length-prefixed UTF-16.
+pub(super) fn pack_text(words: &mut Vec<u32>, text: &str) -> Result<u32> {
+    let count = text.encode_utf16().count();
+    ensure!(count <= 65535, "Invalid frame string");
+    let at = u32::try_from(words.len())?;
+    words.push(count as u32);
+    let mut units = text.encode_utf16().map(u32::from);
+    while let Some(low) = units.next() {
+        words.push(low | (units.next().unwrap_or(0) << 16));
+    }
+    Ok(at)
 }
 
 fn member_flags(access: u16, name: &str, class_access: u16, trace: u32) -> u32 {
