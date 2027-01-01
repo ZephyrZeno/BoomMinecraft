@@ -36,6 +36,7 @@ pub(super) struct Providers {
     // constructor a graph root. This list does not register any new services.
     pub literal_constructors: BTreeMap<usize, usize>,
     pub log4j: client_log4j::Registry,
+    pub log4j_extensions: BTreeMap<String, client_log4j::Registry>,
 }
 
 pub(super) fn binary(name: &str) -> bool {
@@ -103,6 +104,47 @@ pub(super) fn constructor(access: u16, methods: &[MethodHeader]) -> Option<usize
 }
 
 impl Scan {
+    fn plugin_cache<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        source: &str,
+        archive: &mut ZipArchive<R>,
+        index: usize,
+    ) -> Result<()> {
+        let primary = source == client_log4j::SOURCE;
+        let registry = if primary {
+            ensure!(
+                self.result.log4j.digest.is_none(),
+                "Duplicate Log4j registry"
+            );
+            let mut r = client_log4j::Registry::read(archive.by_index(index)?)?;
+            r.annotation_providers(archive)?;
+            self.pending_plugins = r.plugin_sources(archive)?;
+            r
+        } else {
+            ensure!(
+                !self.result.log4j_extensions.contains_key(source),
+                "Duplicate Log4j registry in {source}"
+            );
+            client_log4j::Registry::read_from(source, archive.by_index(index)?)?
+        };
+        let inputs = registry.core_sources(archive)?;
+        for name in inputs.keys() {
+            ensure!(
+                !self.pending_core.contains_key(name),
+                "Ambiguous Log4j plugin class {name}"
+            );
+        }
+        self.pending_core.extend(inputs);
+        if primary {
+            self.result.log4j = registry;
+        } else {
+            self.result
+                .log4j_extensions
+                .insert(source.to_owned(), registry);
+        }
+        Ok(())
+    }
+
     pub fn read(input: &InputLock) -> Result<Self> {
         let mut scan = Self::default();
         for file in &input.classpath {
@@ -112,16 +154,9 @@ impl Scan {
             for i in 0..z.len() {
                 let member = z.by_index_raw(i)?;
                 signed |= super::client_domains::signature_entry(&member.name()?);
-                if entry.id == client_log4j::SOURCE && member.name()? == client_log4j::RESOURCE {
-                    ensure!(
-                        scan.result.log4j.digest.is_none(),
-                        "Duplicate Log4j registry"
-                    );
+                if entry.role == "library" && member.name()? == client_log4j::RESOURCE {
                     drop(member);
-                    scan.result.log4j = client_log4j::Registry::read(z.by_index(i)?)?;
-                    scan.result.log4j.annotation_providers(&mut z)?;
-                    scan.pending_plugins = scan.result.log4j.plugin_sources(&mut z)?;
-                    scan.pending_core = scan.result.log4j.core_sources(&mut z)?;
+                    scan.plugin_cache(&entry.id, &mut z, i)?;
                     continue;
                 }
                 let Some(service) = member
@@ -150,7 +185,15 @@ impl Scan {
             return Ok(());
         }
         if let Some(data) = self.pending_core.get(&h.name) {
-            self.result.log4j.capture_core(h, data)?;
+            let registry = if h.origin.source_id == client_log4j::SOURCE {
+                &mut self.result.log4j
+            } else {
+                self.result
+                    .log4j_extensions
+                    .get_mut(&h.origin.source_id)
+                    .with_context(|| format!("Unexpected Log4j class source for {}", h.name))?
+            };
+            registry.capture_core(h, data)?;
             self.pending_core.remove(&h.name);
         }
         if let Some(digest) = self.pending_plugins.get(&h.name) {
@@ -260,6 +303,50 @@ mod tests {
         m.access = 2;
         assert_eq!(constructor(0x21, &[m]), None);
     }
+    #[test]
+    fn library_plugin_registries_keep_separate_owners_and_require_their_own_class_files()
+    -> Result<()> {
+        use std::io::{Cursor, Write};
+        fn jar(name: &str, include_class: bool) -> Result<ZipArchive<Cursor<Vec<u8>>>> {
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file(client_log4j::RESOURCE, options)?;
+            writer.write_all(&[0, 0, 0, 1, 0, 4, b'c', b'o', b'r', b'e', 0, 0, 0, 1])?;
+            for value in ["same", name, "appender"] {
+                writer.write_all(&(value.len() as u16).to_be_bytes())?;
+                writer.write_all(value.as_bytes())?;
+            }
+            writer.write_all(&[0, 1])?;
+            if include_class {
+                writer.start_file(format!("{}.class", name.replace('.', "/")), options)?;
+                writer.write_all(b"pending class")?;
+            }
+            Ok(ZipArchive::new(writer.finish()?)?)
+        }
+        let mut scan = Scan::default();
+        scan.plugin_cache("libraries/a.jar", &mut jar("pkg.First", true)?, 0)?;
+        assert!(
+            scan.plugin_cache("libraries/a.jar", &mut jar("pkg.Second", true)?, 0)
+                .is_err()
+        );
+        assert!(
+            scan.plugin_cache("libraries/b.jar", &mut jar("pkg.First", true)?, 0)
+                .is_err()
+        );
+        assert!(
+            scan.plugin_cache("libraries/b.jar", &mut jar("pkg.Second", false)?, 0)
+                .is_err()
+        );
+        scan.plugin_cache("libraries/b.jar", &mut jar("pkg.Second", true)?, 0)?;
+        let extra = &scan.result.log4j_extensions;
+        assert_eq!(extra["libraries/a.jar"].core["same"], "pkg/First");
+        assert_eq!(extra["libraries/b.jar"].core["same"], "pkg/Second");
+        assert_eq!(scan.pending_core.len(), 2);
+        assert!(scan.result.log4j.digest.is_none());
+        assert!(scan.finish().is_err());
+        Ok(())
+    }
+
     #[test]
     fn missing_plugin_prevents_cache_replay() {
         let mut scan = Scan::default();

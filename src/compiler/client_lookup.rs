@@ -550,6 +550,12 @@ impl Roots {
             .chain(&self.locale_bundles)
             .chain(&plugins.plugin_methods)
             .chain(&plugins.validator_methods)
+            .chain(
+                self.providers
+                    .log4j_extensions
+                    .values()
+                    .flat_map(|r| &r.plugin_methods),
+            )
         {
             ensure!(
                 link.reflective.contains(owner)

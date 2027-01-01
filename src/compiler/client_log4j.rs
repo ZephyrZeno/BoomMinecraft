@@ -36,6 +36,7 @@ pub(super) const RESOURCE: &str =
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Registry {
+    pub source_id: String,
     pub digest: Option<String>,
     pub keys: BTreeMap<String, String>,
     pub constructors: BTreeMap<usize, usize>,
@@ -78,13 +79,26 @@ fn field<'a>(input: &mut &'a [u8]) -> Result<&'a str> {
 }
 impl Registry {
     pub fn read(reader: impl Read) -> Result<Self> {
+        Self::read_from(SOURCE, reader)
+    }
+
+    // Additional locked libraries can declare Core factories without supplying
+    // Log4j's own lookups or infrastructure. Keep each cache and origin distinct.
+    pub fn read_from(source: &str, reader: impl Read) -> Result<Self> {
+        ensure!(
+            source.starts_with("libraries/") && source.ends_with(".jar"),
+            "Invalid Log4j library identity"
+        );
         const MAX: usize = 1 << 20;
         let mut bytes = Vec::new();
         reader.take(MAX as u64 + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() <= MAX, "Excessive Log4j registry");
         let mut input = bytes.as_slice();
         let mut groups = BTreeSet::new();
-        let mut registry = Self::default();
+        let mut registry = Self {
+            source_id: source.to_owned(),
+            ..Self::default()
+        };
         for _ in 0..count(&mut input)? {
             let category = field(&mut input)?;
             ensure!(groups.insert(category), "Repeated Log4j plugin category");
@@ -95,6 +109,9 @@ impl Registry {
                 let mut flags = [0; 2];
                 input.read_exact(&mut flags)?;
                 ensure!(flags.iter().all(|&b| b <= 1), "Invalid Log4j flags");
+                if source != SOURCE && category != "core" {
+                    continue;
+                }
                 let entries = match category {
                     "core" => &mut registry.core,
                     "lookup" => &mut registry.keys,
@@ -114,7 +131,12 @@ impl Registry {
             }
         }
         ensure!(
-            input.is_empty() && !registry.keys.is_empty(),
+            input.is_empty()
+                && if source == SOURCE {
+                    !registry.keys.is_empty()
+                } else {
+                    !registry.core.is_empty()
+                },
             "Incomplete Log4j plugin registry"
         );
         registry.digest = Some(crate::files::digest_bytes(&bytes).sha256);
@@ -256,7 +278,7 @@ impl Registry {
     pub fn capture_core(&mut self, h: &Header, bytes: &[u8]) -> Result<()> {
         ensure!(
             self.core.values().any(|name| name == &h.name)
-                && Self::original(&h.name, &h.origin)
+                && Self::from_source(&self.source_id, &h.name, &h.origin)
                 && h.origin.sha256 == crate::files::digest_bytes(bytes).sha256
                 && h.diagnostic.is_none()
                 && !self.plugin_methods.contains_key(&h.class_id),
@@ -427,7 +449,12 @@ impl Registry {
     }
 
     fn original(name: &str, origin: &ClassOrigin) -> bool {
-        origin.source_id == SOURCE
+        Self::from_source(SOURCE, name, origin)
+    }
+
+    fn from_source(source: &str, name: &str, origin: &ClassOrigin) -> bool {
+        !source.is_empty()
+            && origin.source_id == source
             && origin.generated.is_none()
             && origin.loader == super::client_services::LOADERS[2]
             && origin.binary_name == name.replace('/', ".")
@@ -622,6 +649,35 @@ mod tests {
         assert!(r.capture_core(&h, &bytes).is_err());
         r.core.insert("missing".into(), "pkg/Absent".into());
         assert!(r.core_sources(&mut jar).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn core_only_library_cannot_claim_log4j_sources_or_unmarked_methods() -> Result<()> {
+        let (_, mut h, bytes) = core_fixture(9, "()Lpkg/Builder;")?;
+        let catalog = registry(&[("core", &[("time", "pkg.Time"), ("alias", "pkg.Time")])]);
+        assert!(Registry::read(catalog.as_slice()).is_err());
+        assert!(Registry::read_from("client-game", catalog.as_slice()).is_err());
+        let jar = "libraries/vendor/logging.jar";
+        let mut extension = Registry::read_from(jar, catalog.as_slice())?;
+        assert_eq!(extension.core.len(), 2);
+        assert!(extension.keys.is_empty());
+        assert!(extension.capture_core(&h, &bytes).is_err());
+        h.origin.source_id = "libraries/other.jar".into();
+        assert!(extension.capture_core(&h, &bytes).is_err());
+        h.origin.source_id = jar.into();
+        assert!(!extension.declared(&h.name, &h.origin));
+        extension.capture_core(&h, &bytes)?;
+        assert_eq!(
+            extension.plugin_methods,
+            BTreeMap::from([(17, BTreeSet::from([93, 94]))])
+        );
+        let mixed = registry(&[
+            ("lookup", &[("x", "pkg.Stranger")]),
+            ("core", &[("x", "pkg.Time")]),
+        ]);
+        let parsed = Registry::read_from(jar, mixed.as_slice())?;
+        assert!(parsed.keys.is_empty() && parsed.core.len() == 1);
         Ok(())
     }
 

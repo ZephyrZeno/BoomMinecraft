@@ -262,7 +262,15 @@ impl LinkInputs {
             &lookup.locale_bundles,
             &plugins.plugin_methods,
             &plugins.validator_methods,
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            lookup
+                .providers
+                .log4j_extensions
+                .values()
+                .map(|r| &r.plugin_methods),
+        ) {
             if !needed.is_empty() {
                 break;
             }
@@ -1415,6 +1423,12 @@ mod tests {
             BTreeMap::from([(5, Ids::from([50, 53])), (10, Ids::from([100]))]);
         roots.providers.log4j.validator_methods =
             BTreeMap::from([(8, Ids::from([83])), (11, Ids::from([110]))]);
+        roots
+            .providers
+            .log4j_extensions
+            .entry("libraries/extension.jar".into())
+            .or_default()
+            .plugin_methods = BTreeMap::from([(5, Ids::from([53, 54])), (12, Ids::from([120]))]);
         let mut link = LinkInputs::default();
         link.reflective.insert(5);
         let mut seen = Ids::from([50, 60]);
@@ -1428,6 +1442,7 @@ mod tests {
             Ids::from([90, 92]),
             Ids::from([53, 100, 102]),
             Ids::from([83, 110, 112]),
+            Ids::from([54, 120, 122]),
             Ids::new(),
         ] {
             let mut needed = Ids::new();
@@ -1444,8 +1459,8 @@ mod tests {
             )?;
             assert_eq!(needed, expected);
         }
-        assert_eq!(inits, [4, 6, 7, 8, 9, 10, 11]);
-        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7, 8, 9, 10, 11]));
+        assert_eq!(inits, [4, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7, 8, 9, 10, 11, 12]));
         Ok(())
     }
 
