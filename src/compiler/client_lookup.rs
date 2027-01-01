@@ -549,6 +549,7 @@ impl Roots {
             .chain(&plugins.visitor_methods)
             .chain(&self.locale_bundles)
             .chain(&plugins.plugin_methods)
+            .chain(&plugins.validator_methods)
         {
             ensure!(
                 link.reflective.contains(owner)

@@ -788,6 +788,16 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 五次隔离跟踪中，`ConsoleAppender.newBuilder()` 和构建器构造方法每次均正常返回，两个新代理也都执行了构造方法。未观察到 CSV 工厂调用。另三次跟踪确认，字段校验在 `ConstraintValidators.getValidator` 通过反射调用 `RequiredValidator()` 时缺少构造入口。无账号主入口仍在 `accessToken` 检查处停止。567 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
 
+### 按 Log4j 校验注解保留构造入口
+
+[注解扫描](../src/compiler/client_log4j.rs)复用读取 `@PluginVisitorStrategy` 类字面量的逻辑，独立解析 `@Constraint`。每个校验器必须来自锁定的 Log4j Core JAR，位于指定包内，直接实现 `ConstraintValidator`，并有公开的无参构造方法。校验器在工厂方法之后加入编译依赖，仍由 Log4j 按字段注解选择。
+
+原始类文件、翻译记录、反射入口和方法句柄表一致。`NotBlank`、`Required`、`ValidHost` 和 `ValidPort` 对应的四个构造方法均已编入。五次隔离跟踪中，`RequiredValidator` 的构造、初始化和校验每次各正常返回四次，另三个构造方法未被调用。每次 `ConsoleAppender$Builder.build()` 也都正常返回。
+
+打包版自动处理了 `PropertiesUtil$Environment` 的服务加载 Lambda 和 `@PluginAttribute` 代理。动态定义从 74 份增至 76 份，共新增 25 个汇编方法体，映像合计 509,641 个。原版客户端仍覆盖 68,224 / 71,190 个方法，未解析符号维持 2,210 个。569 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
+
+无账号主入口仍在 `accessToken` 检查处停止。独立初始化中，三次调用栈跟踪均显示 `Unsafe.shouldBeInitialized0` 正在查询 `QueueLogAppender`，当时缺少该类的初始化记录。对照 71 个锁定 JAR，除了 Log4j Core，Mojang 的日志库也提供了自己的插件注册表，包含该类和 `LegacyXMLLayout`。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

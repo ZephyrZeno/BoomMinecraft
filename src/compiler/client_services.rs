@@ -119,7 +119,7 @@ impl Scan {
                     );
                     drop(member);
                     scan.result.log4j = client_log4j::Registry::read(z.by_index(i)?)?;
-                    scan.result.log4j.visitor_strategies(&mut z)?;
+                    scan.result.log4j.annotation_providers(&mut z)?;
                     scan.pending_plugins = scan.result.log4j.plugin_sources(&mut z)?;
                     scan.pending_core = scan.result.log4j.core_sources(&mut z)?;
                     continue;
