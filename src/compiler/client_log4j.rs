@@ -13,6 +13,8 @@ use std::{
 };
 
 const PLUGINS: &str = "org/apache/logging/log4j/core/config/plugins/";
+const BUILDER_FACTORY: &str = "Lorg/apache/logging/log4j/core/config/plugins/PluginBuilderFactory;";
+const PLUGIN_FACTORY: &str = "Lorg/apache/logging/log4j/core/config/plugins/PluginFactory;";
 const STRATEGY: &str = "org/apache/logging/log4j/core/config/plugins/PluginVisitorStrategy";
 const VISITORS: &str = "org/apache/logging/log4j/core/config/plugins/visitors/";
 const VISITOR_BASE: &str =
@@ -40,6 +42,8 @@ pub(super) struct Registry {
     pub configuration_methods: BTreeMap<usize, BTreeSet<usize>>,
     pub strategies: BTreeMap<String, String>,
     pub visitor_methods: BTreeMap<usize, BTreeSet<usize>>,
+    pub core: BTreeMap<String, String>,
+    pub plugin_methods: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 // Big-endian counts, DataInputStream UTF strings, two booleans. All
@@ -85,6 +89,7 @@ impl Registry {
                 input.read_exact(&mut flags)?;
                 ensure!(flags.iter().all(|&b| b <= 1), "Invalid Log4j flags");
                 let entries = match category {
+                    "core" => &mut registry.core,
                     "lookup" => &mut registry.keys,
                     "converter" => &mut registry.converters,
                     "configurationfactory" => &mut registry.configuration_factories,
@@ -210,6 +215,83 @@ impl Registry {
             sources.insert(name.to_owned(), crate::files::digest_bytes(&data).sha256);
         }
         Ok(sources)
+    }
+
+    // PluginBuilder selects methods by runtime annotations, not by their names.
+    // Preserve the exact ClassFile slots, including methods of aliased plugins.
+    pub fn core_sources<R: Read + std::io::Seek>(
+        &self,
+        archive: &mut zip::ZipArchive<R>,
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        let mut sources = BTreeMap::new();
+        for name in self.core.values() {
+            if !sources.contains_key(name) {
+                let member = archive.by_name(&format!("{name}.class"))?;
+                sources.insert(name.clone(), Self::class_bytes(member, name)?);
+            }
+        }
+        Ok(sources)
+    }
+
+    pub fn capture_core(&mut self, h: &Header, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            self.core.values().any(|name| name == &h.name)
+                && Self::original(&h.name, &h.origin)
+                && h.origin.sha256 == crate::files::digest_bytes(bytes).sha256
+                && h.diagnostic.is_none()
+                && !self.plugin_methods.contains_key(&h.class_id),
+            "Invalid Log4j Core plugin source for {}",
+            h.name
+        );
+        let class = super::classfile::ClassFile::parse(bytes)?;
+        ensure!(
+            class.name == h.name
+                && class.access == h.access
+                && class.methods.len() == h.methods.len(),
+            "Different Log4j Core class for {}",
+            h.name
+        );
+        let mut ids = BTreeSet::new();
+        for (method, header) in class.methods.iter().zip(&h.methods) {
+            let marked = |tag: &str| method.runtime_visible_annotations.iter().any(|a| a == tag);
+            let builder = marked(BUILDER_FACTORY);
+            let factory = marked(PLUGIN_FACTORY);
+            if !builder && !factory {
+                continue;
+            }
+            let ty = MethodType::parse(&method.descriptor)?;
+            ensure!(
+                builder != factory
+                    && class.access & 0x601 == 1
+                    && method.access & 0x50f == 9
+                    && !method.name.starts_with('<')
+                    && if builder {
+                        ty.parameters.is_empty() && matches!(ty.result, JavaType::Object(_))
+                    } else {
+                        matches!(ty.result, JavaType::Object(_) | JavaType::Array { .. })
+                    },
+                "Invalid Log4j factory {}.{}",
+                h.name,
+                method.name
+            );
+            let code = method.code.as_ref().context("Missing Log4j factory code")?;
+            ensure!(
+                header.name == method.name
+                    && header.descriptor == method.descriptor
+                    && header.access == method.access
+                    && header.code_sha256.as_ref()
+                        == Some(&crate::files::digest_bytes(&code.bytes).sha256)
+                    && ids.insert(header.id),
+                "Different Log4j factory slot for {}.{}",
+                h.name,
+                method.name
+            );
+        }
+        // Some registered types (e.g. Advertisers) have neither factory annotation.
+        if !ids.is_empty() {
+            self.plugin_methods.insert(h.class_id, ids);
+        }
+        Ok(())
     }
 
     // A plugin may have several aliases. Keep its declaration once and leave
@@ -427,6 +509,114 @@ mod tests {
             diagnostic: None,
             constants: Default::default(),
         }
+    }
+
+    fn core_fixture(access: u16, descriptor: &str) -> Result<(Registry, Header, Vec<u8>)> {
+        use super::super::batch_catalog::MethodHeader;
+        let bytes = registry(&[
+            ("lookup", &[("clock", "pkg.Clock")]),
+            ("core", &[("time", "pkg.Time"), ("alias", "pkg.Time")]),
+        ]);
+        let parsed = Registry::read(bytes.as_slice())?;
+        let mut class = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 14];
+        for text in [
+            "pkg/Time",
+            "java/lang/Object",
+            "Code",
+            "RuntimeVisibleAnnotations",
+            BUILDER_FACTORY,
+            PLUGIN_FACTORY,
+            "create",
+            "newBuilder",
+            descriptor,
+            "([Lpkg/Time;)[Lpkg/Time;",
+            "()Lpkg/Time;",
+        ] {
+            class.push(1);
+            class.extend((text.len() as u16).to_be_bytes());
+            class.extend(text.as_bytes());
+        }
+        class.extend([7, 0, 1, 7, 0, 2]);
+        for value in [0x31u16, 12, 13, 0, 0, 3] {
+            class.extend(value.to_be_bytes());
+        }
+        let mut h = converter();
+        h.superclass = "java/lang/Object".into();
+        h.methods.clear();
+        for (flags, name, desc, annotation) in [(access, 7, 9, 5), (0x89, 7, 10, 6), (9, 8, 11, 0)]
+        {
+            for value in [flags, name, desc, if annotation == 0 { 1 } else { 2 }] {
+                class.extend(value.to_be_bytes());
+            }
+            // Code with aconst_null, areturn. The unmarked method is named newBuilder.
+            class.extend([
+                0, 3, 0, 0, 0, 14, 0, 1, 0, 1, 0, 0, 0, 2, 1, 0xb0, 0, 0, 0, 0,
+            ]);
+            if annotation != 0 {
+                class.extend([0, 4, 0, 0, 0, 6, 0, 1, 0, annotation, 0, 0]);
+            }
+        }
+        class.extend([0, 0]);
+        for (id, name, desc, flags) in [
+            (93, "create", descriptor, access),
+            (94, "create", "([Lpkg/Time;)[Lpkg/Time;", 0x89),
+            (95, "newBuilder", "()Lpkg/Time;", 9),
+        ] {
+            h.methods.push(MethodHeader {
+                id,
+                name: name.into(),
+                descriptor: desc.into(),
+                access: flags,
+                code_sha256: Some(crate::files::digest_bytes(&[1, 0xb0]).sha256),
+            });
+        }
+        h.origin.sha256 = crate::files::digest_bytes(&class).sha256;
+        Ok((parsed, h, class))
+    }
+
+    #[test]
+    fn core_aliases_keep_exact_annotated_overloads_without_calling_plugins() -> Result<()> {
+        use std::io::{Cursor, Write};
+        let (mut r, h, bytes) = core_fixture(9, "()Lpkg/Builder;")?;
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        z.start_file("pkg/Time.class", zip::write::SimpleFileOptions::default())?;
+        z.write_all(&bytes)?;
+        let mut jar = zip::ZipArchive::new(z.finish()?)?;
+        let inputs = r.core_sources(&mut jar)?;
+        assert_eq!(inputs.len(), 1);
+        r.capture_core(&h, &inputs[&h.name])?;
+        assert_eq!(
+            r.plugin_methods,
+            BTreeMap::from([(17, BTreeSet::from([93, 94]))])
+        );
+        assert!(r.constructors.is_empty() && r.factories.is_empty());
+        assert!(r.capture_core(&h, &bytes).is_err());
+        r.core.insert("missing".into(), "pkg/Absent".into());
+        assert!(r.core_sources(&mut jar).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn core_factories_reject_changed_slots_sources_and_invalid_builders() -> Result<()> {
+        for (access, desc) in [(1, "()Lpkg/Builder;"), (9, "(I)Lpkg/Builder;"), (9, "()I")] {
+            let (mut r, h, bytes) = core_fixture(access, desc)?;
+            assert!(r.capture_core(&h, &bytes).is_err());
+        }
+        for change in 0..7 {
+            let (mut r, mut h, bytes) = core_fixture(9, "()Lpkg/Builder;")?;
+            match change {
+                0 => h.origin.sha256.clear(),
+                1 => h.origin.loader = "other".into(),
+                2 => h.methods[1].code_sha256 = None,
+                3 => h.methods.swap(0, 1),
+                4 => h.methods[1].id = h.methods[0].id,
+                5 => h.methods[1].access = 1,
+                _ => r.core.clear(),
+            }
+            assert!(r.capture_core(&h, &bytes).is_err());
+            assert!(r.plugin_methods.is_empty());
+        }
+        Ok(())
     }
 
     #[test]
@@ -695,7 +885,12 @@ mod tests {
         assert_eq!(r.plugin_sources(&mut z)?.len(), 1);
         r.type_converters.insert("new".into(), "pkg/Missing".into());
         assert!(r.plugin_sources(&mut z).is_err());
-        for group in ["configurationfactory", "typeconverter", "fileconverter"] {
+        for group in [
+            "configurationfactory",
+            "typeconverter",
+            "fileconverter",
+            "core",
+        ] {
             let duplicate = registry(&[
                 ("lookup", &[("a", "pkg.A")]),
                 (group, &[("x", "pkg.Time"), ("x", "pkg.Time")]),

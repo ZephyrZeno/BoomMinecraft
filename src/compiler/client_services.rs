@@ -75,6 +75,7 @@ pub(super) struct Scan {
     visible: BTreeSet<String>,
     candidates: BTreeMap<String, Candidate>,
     pending_plugins: BTreeMap<String, String>,
+    pending_core: BTreeMap<String, Vec<u8>>,
 }
 
 struct Candidate {
@@ -120,6 +121,7 @@ impl Scan {
                     scan.result.log4j = client_log4j::Registry::read(z.by_index(i)?)?;
                     scan.result.log4j.visitor_strategies(&mut z)?;
                     scan.pending_plugins = scan.result.log4j.plugin_sources(&mut z)?;
+                    scan.pending_core = scan.result.log4j.core_sources(&mut z)?;
                     continue;
                 }
                 let Some(service) = member
@@ -146,6 +148,10 @@ impl Scan {
         self.visible.insert(h.name.clone());
         if h.origin.loader != LOADERS[2] {
             return Ok(());
+        }
+        if let Some(data) = self.pending_core.get(&h.name) {
+            self.result.log4j.capture_core(h, data)?;
+            self.pending_core.remove(&h.name);
         }
         if let Some(digest) = self.pending_plugins.get(&h.name) {
             self.result.log4j.capture_plugin(h, digest)?;
@@ -185,7 +191,12 @@ impl Scan {
         Ok(())
     }
     pub fn finish(mut self) -> Result<Providers> {
-        if let Some(missing) = self.pending_plugins.keys().next() {
+        if let Some(missing) = self
+            .pending_plugins
+            .keys()
+            .chain(self.pending_core.keys())
+            .next()
+        {
             anyhow::bail!("Missing registered Log4j plugin {missing}");
         }
         for (name, c) in self.candidates {
@@ -254,6 +265,9 @@ mod tests {
         let mut scan = Scan::default();
         scan.pending_plugins
             .insert("pkg/Time".into(), "digest".into());
+        assert!(scan.finish().is_err());
+        let mut scan = Scan::default();
+        scan.pending_core.insert("pkg/Plugin".into(), vec![]);
         assert!(scan.finish().is_err());
     }
 

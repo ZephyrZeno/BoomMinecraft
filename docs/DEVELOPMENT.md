@@ -778,6 +778,16 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 五次隔离跟踪中，中文日期资源的构造方法和 `getContents` 每次都执行并正常返回，`FastDatePrinter.parsePattern` 也已返回。随后三次跟踪均在静态方法句柄分派处确认，Log4j 通过 `PluginBuilder.createBuilder` 请求的 `ConsoleAppender.newBuilder()` 尚无目标入口。无账号主入口仍因缺少 `accessToken` 停止。565 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
 
+### 从 Log4j Core 注册表选取工厂方法
+
+[插件扫描器](../src/compiler/client_log4j.rs)读取锁定的 Log4j 2.22.1 注册表，按类名合并别名，再从原始类文件读取 `@PluginBuilderFactory` 和 `@PluginFactory` 注解。编译前核对来源、声明顺序、签名、访问标志和方法字节码摘要。插件选择、实例化和字段校验仍由原版代码执行。
+
+131 个注册键指向 126 个类，其中 124 个类声明了 60 个构建器工厂和 71 个普通工厂。逐个核对后，已生成汇编的方法从 12 个增至 131 个。当前调用点需要的静态方法句柄签名能匹配其中 119 个，含全部 60 个构建器工厂。其余 12 个带参数的方法没有匹配的调用签名。无参静态反射表另收录了 65 个符合条件的方法，两个表有重叠。
+
+打包版在一次启动中自动编入 `@Required` 和 `@Constraint` 的两个代理，动态定义从 72 份增至 74 份，两次重试各复用 1,650 / 1,654 个依赖包。映像新增 334 个汇编方法体，共 509,616 个。原版客户端 JAR 仍覆盖 68,224 / 71,190 个方法。运行时加载后新增的一个未解析符号来自 `AbstractCsvLayout.createFormat` 对 `CSVFormat.valueOf` 的调用。锁定的 71 个 JAR 均无该类，未解析符号合计 2,210 个。
+
+五次隔离跟踪中，`ConsoleAppender.newBuilder()` 和构建器构造方法每次均正常返回，两个新代理也都执行了构造方法。未观察到 CSV 工厂调用。另三次跟踪确认，字段校验在 `ConstraintValidators.getValidator` 通过反射调用 `RequiredValidator()` 时缺少构造入口。无账号主入口仍在 `accessToken` 检查处停止。567 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
