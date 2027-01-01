@@ -890,6 +890,14 @@ JDK 先通过引导类加载器查找参数组合对应的类，找不到才生�
 
 无账号入口仍停在必填参数检查。新增 8 个方法体和 2 个原生入口后，未解析符号降至 2,195 个。10 次调用跟踪和 6 次原映像检查都进入了平台日志管理，随后在 `ManagementFactoryHelper.getPlatformLoggingMXBean()` 字节码偏移 6 报错。4 次额外跟踪确认 `LogManager` 已初始化，`LoggingMXBeanAccess.getMXBeanImplementation()` 尚未正常返回。589 项单元测试和 18 项 Windows x64 集成测试通过。
 
+### 通过反射获取平台日志管理对象
+
+`ManagementFactoryHelper` 用方法名查找 `LogManager.getLoggingMXBean()`。BoomAOT 在扫描锁定的 JDK 时，从 `LogManager`、`ManagementFactory` 和 `ManagementFactoryHelper` 中选择公开、静态、无参数、返回对应 MXBean 接口的方法。启动时核对反射表中的声明类、方法槽、访问标志、签名和返回类型。调用仍经过原版反射及汇编运行时的类初始化检查。
+
+打包版在 1,662 个复用的依赖包之外生成了 2 个包。14 个符合条件的方法都已进入反射表，其中 5 个是本次补齐的，另生成了 `Logging.getInstance()`。4 次跟踪确认日志对象获取、方法表构造和平台日志初始化均正常返回。读取内存管理器和垃圾回收器时，两次查询共用同一份缓存。
+
+无账号 `Main` 仍停在必填参数检查。4 次隔离诊断、10 次调用跟踪和 6 次原映像复跑均在读取缓冲池时进入 `FileChannelImpl`，随后缺少 `sun.nio.ch.IOUtil.initIDs()V`。加载汇编运行时后仍有 2,195 个未解析符号。592 项单元测试和 18 项 Windows x64 集成测试通过。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

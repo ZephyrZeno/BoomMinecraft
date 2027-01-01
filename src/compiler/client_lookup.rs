@@ -5,7 +5,7 @@ use super::{
     batch_catalog::{Header, MethodHeader},
     client_calls,
     client_graph::LinkInputs,
-    client_module_services, client_process, client_services,
+    client_invoke, client_module_services, client_process, client_services,
     translation_ir::Store,
 };
 use anyhow::{Result, ensure};
@@ -87,6 +87,7 @@ pub(super) struct Roots {
     pub holder_methods: Ids,
     pub species_factories: Ids,
     pub species: Ids,
+    pub mxbean_getters: BTreeMap<usize, client_invoke::Target>,
     pub value_conversions: Ids,
     pub certificate_extensions: Ids,
     pub variable_methods: Ids,
@@ -115,6 +116,7 @@ impl Default for Roots {
             holder_methods: Ids::new(),
             species_factories: Ids::new(),
             species: Ids::new(),
+            mxbean_getters: BTreeMap::new(),
             value_conversions: Ids::new(),
             certificate_extensions: Ids::new(),
             variable_methods: Ids::new(),
@@ -139,6 +141,106 @@ fn read_callbacks<'de, D: serde::Deserializer<'de>>(
 
 pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16) -> bool {
     loader == "bootstrap" && !generated && name != "module-info" && access & 0x8000 == 0
+}
+
+// ManagementFactoryHelper discovers the logging bean through Class.getMethod.
+// Keep the matching public factories even when no invokestatic names them.
+// Class ids and classfile slots come from the locked headers, in any shard order.
+#[derive(Default)]
+struct MxBeans {
+    interfaces: BTreeMap<String, usize>,
+    getters: BTreeMap<usize, client_invoke::Target>,
+}
+
+impl MxBeans {
+    fn capture(&mut self, h: &Header) -> Result<()> {
+        if h.access & 1 == 0
+            || !addressable(
+                &h.origin.loader,
+                h.origin.generated.is_some(),
+                &h.name,
+                h.access,
+            )
+        {
+            return Ok(());
+        }
+        let Some((package, owner)) = h.name.rsplit_once('/') else {
+            return Ok(());
+        };
+        let result_package = match (h.origin.source_id.as_str(), package) {
+            ("jdk:java.logging", "java/util/logging") => package,
+            ("jdk:java.management", "java/lang/management" | "sun/management") => {
+                "java/lang/management"
+            }
+            _ => return Ok(()),
+        };
+        if h.access & 0x200 != 0 {
+            if package == result_package && h.access & 0x400 != 0 && owner.ends_with("MXBean") {
+                ensure!(
+                    self.interfaces
+                        .insert(format!("()L{};", h.name), h.class_id)
+                        .is_none(),
+                    "Duplicate MXBean interface {}",
+                    h.name
+                );
+            }
+            return Ok(());
+        }
+        if !matches!(
+            (package, owner),
+            ("java/util/logging", "LogManager")
+                | ("java/lang/management", "ManagementFactory")
+                | ("sun/management", "ManagementFactoryHelper")
+        ) {
+            return Ok(());
+        }
+        for (slot, m) in h.methods.iter().enumerate() {
+            let Some(bean) = m.name.strip_prefix("get") else {
+                continue;
+            };
+            if !matches!(m.access, 0x09 | 0x29)
+                || !bean.ends_with("MXBean")
+                || m.descriptor != format!("()L{result_package}/{bean};")
+            {
+                continue;
+            }
+            ensure!(
+                m.code_sha256.is_some(),
+                "Missing MXBean factory body {}.{}",
+                h.name,
+                m.name
+            );
+            let target = client_invoke::Target {
+                class_id: h.class_id,
+                slot,
+                method: m.id,
+                modifiers: m.access,
+                name: m.name.clone(),
+                descriptor: m.descriptor.clone(),
+                result: usize::MAX, // resolved after all interfaces have been read
+            };
+            ensure!(
+                self.getters.insert(m.id, target).is_none(),
+                "Duplicate MXBean factory {}",
+                m.id
+            );
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<BTreeMap<usize, client_invoke::Target>> {
+        for t in self.getters.values_mut() {
+            t.result = *self.interfaces.get(&t.descriptor).ok_or_else(|| {
+                anyhow::anyhow!("Missing MXBean result interface {}", t.descriptor)
+            })?;
+        }
+        ensure!(
+            self.getters.values().any(|t| t.name == "getLoggingMXBean"
+                && t.descriptor == "()Ljava/util/logging/LoggingMXBean;"),
+            "Missing reflective logging factory"
+        );
+        Ok(self.getters)
+    }
 }
 
 // LocaleDataProvider builds a bundle name at runtime and uses
@@ -210,6 +312,7 @@ impl Roots {
         mut module_services: client_module_services::Scan,
     ) -> Result<Self> {
         let mut providers = client_services::Scan::read(input)?;
+        let mut beans = MxBeans::default();
         let mut locale = LocaleBundles::default();
         let mut signed = super::client_signers::Entries::default();
         let mut result = Self::default();
@@ -280,6 +383,7 @@ impl Roots {
                 ) {
                     continue;
                 }
+                beans.capture(&h)?;
                 client_process::capture(&h, &mut callbacks)?;
                 for m in &h.methods {
                     if super::client_signers::extension(&h, m) {
@@ -336,6 +440,7 @@ impl Roots {
         );
         signed.verify()?;
         result.domains = std::mem::take(&mut providers.domains);
+        result.mxbean_getters = beans.finish()?;
         result.providers = providers.finish()?;
         result.module_providers = module_services.finish()?;
         result.locale_bundles = locale.finish()?;
@@ -533,6 +638,14 @@ impl Roots {
                     .filter(|id| seen.insert(*id)),
             );
         }
+        if needed.is_empty() {
+            needed.extend(
+                self.mxbean_getters
+                    .keys()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
     }
 
     // Group verification runs before LinkInputs::extend. A gate must be
@@ -715,6 +828,12 @@ impl Roots {
                 "Missing signed-client certificate extension constructor {id}"
             );
         }
+        for &id in self.mxbean_getters.keys() {
+            ensure!(
+                super::client_poly::compiled(link, id),
+                "Missing compiled MXBean factory {id}"
+            );
+        }
         for &id in &self.value_conversions {
             ensure!(
                 super::client_poly::compiled(link, id),
@@ -884,6 +1003,137 @@ mod tests {
                 .capture(&locale_header(4, base, "java/lang/Object", true))
                 .is_err()
         );
+        Ok(())
+    }
+
+    fn logging_types() -> (Header, Header) {
+        let mut class = locale_header(3, "java/util/logging/LogManager", "java/lang/Object", false);
+        class.origin.source_id = "jdk:java.logging".into();
+        class.methods.push(method(
+            31,
+            "getLoggingMXBean",
+            "()Ljava/util/logging/LoggingMXBean;",
+            0x29,
+        ));
+        let mut iface = locale_header(
+            8,
+            "java/util/logging/LoggingMXBean",
+            "java/lang/Object",
+            false,
+        );
+        iface.origin.source_id = class.origin.source_id.clone();
+        iface.access = 0x601;
+        iface.methods.clear();
+        (class, iface)
+    }
+
+    #[test]
+    fn reflected_mxbean_slots_and_results_survive_shard_order_and_cache() -> Result<()> {
+        let (log, iface) = logging_types();
+        let mut memory = locale_header(
+            6,
+            "java/lang/management/MemoryMXBean",
+            "java/lang/Object",
+            false,
+        );
+        memory.origin.source_id = "jdk:java.management".into();
+        memory.access = 0x601;
+        memory.methods.clear();
+        let mut factory = locale_header(
+            5,
+            "java/lang/management/ManagementFactory",
+            "java/lang/Object",
+            false,
+        );
+        factory.origin.source_id = memory.origin.source_id.clone();
+        factory.methods.push(method(
+            51,
+            "getMemoryMXBean",
+            "(I)Ljava/lang/management/MemoryMXBean;",
+            9,
+        ));
+        factory.methods.push(method(
+            52,
+            "getMemoryMXBean",
+            "()Ljava/lang/management/MemoryMXBean;",
+            9,
+        ));
+        let mut beans = MxBeans::default();
+        for h in [&log, &memory, &factory, &iface] {
+            beans.capture(h)?;
+        }
+        let roots = Roots {
+            mxbean_getters: beans.finish()?,
+            ..Default::default()
+        };
+        let cache: Roots = serde_json::from_value(serde_json::to_value(&roots)?)?;
+        assert_eq!(roots, cache);
+        assert_eq!(cache.mxbean_getters.len(), 2);
+        let t = &cache.mxbean_getters[&31];
+        assert_eq!(
+            (t.method, t.class_id, t.slot, t.result, t.modifiers),
+            (31, 3, 1, 8, 0x29)
+        );
+        let t = &cache.mxbean_getters[&52];
+        assert_eq!(
+            (t.method, t.class_id, t.slot, t.result, t.modifiers),
+            (52, 5, 2, 6, 9)
+        );
+        let mut seen = Ids::from([0, 31]);
+        let mut needed = Ids::from([77]);
+        cache.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([77]));
+        needed.clear();
+        cache.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([52]));
+        needed.clear();
+        cache.extend(&mut needed, &mut seen);
+        assert!(needed.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reflected_mxbeans_require_trusted_public_static_zero_argument_factories() -> Result<()> {
+        let invalid: &[fn(&mut Header)] = &[
+            |h| h.origin.loader = "application".into(),
+            |h| h.origin.source_id = "jdk:java.base".into(),
+            |h| h.name = "java/util/logging/Other".into(),
+            |h| h.access &= !1,
+            |h| h.methods[1].access = 1,
+            |h| h.methods[1].access = 0xa,
+            |h| h.methods[1].access = 0x109,
+            |h| h.methods[1].descriptor = "()Ljava/lang/Object;".into(),
+            |h| h.methods[1].descriptor = "(I)Ljava/util/logging/LoggingMXBean;".into(),
+            |h| h.methods[1].name = "getOtherMXBean".into(),
+        ];
+        for change in invalid {
+            let (mut log, iface) = logging_types();
+            change(&mut log);
+            let mut beans = MxBeans::default();
+            beans.capture(&iface)?;
+            beans.capture(&log)?;
+            assert!(beans.getters.is_empty());
+            assert!(beans.finish().is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn reflected_mxbeans_reject_missing_bodies_interfaces_and_duplicate_ids() -> Result<()> {
+        let (mut log, mut iface) = logging_types();
+        let mut scan = MxBeans::default();
+        scan.capture(&log)?;
+        iface.access = 0x21;
+        scan.capture(&iface)?;
+        assert!(scan.finish().is_err());
+        let mut scan = MxBeans::default();
+        scan.capture(&log)?;
+        assert!(scan.capture(&log).is_err());
+        iface.access = 0x601;
+        scan.capture(&iface)?;
+        assert!(scan.capture(&iface).is_err());
+        log.methods[1].code_sha256 = None;
+        assert!(MxBeans::default().capture(&log).is_err());
         Ok(())
     }
 

@@ -518,7 +518,15 @@ impl Services {
             }
             let mut z = ZipArchive::new(Cursor::new(index))?;
             if folder == client_reflection::GROUP {
-                client_reflection::verify(&mut z, store, link, &defs, &refs, group)?;
+                client_reflection::verify(
+                    &mut z,
+                    store,
+                    link,
+                    &defs,
+                    &refs,
+                    group,
+                    &lookup.mxbean_getters,
+                )?;
             }
             if folder == "class-lookup" {
                 lookup.verify_species_exports(&defs)?;

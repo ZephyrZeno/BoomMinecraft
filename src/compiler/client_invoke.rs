@@ -34,7 +34,7 @@ pub(super) const SPECS: [Spec; 2] = [
 pub(super) const SERVICE: &str = "boom_provider_method_invoke_service";
 const POOL: &str = "boom_client_invoke_pool";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Target {
     pub class_id: usize,

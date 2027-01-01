@@ -749,6 +749,7 @@ pub(super) fn verify(
     defs: &BTreeSet<String>,
     refs: &BTreeSet<String>,
     group: &Group,
+    mxbean_getters: &BTreeMap<usize, client_invoke::Target>,
 ) -> Result<()> {
     let units = group.unit_count();
     ensure!(z.len() == 6, "Unexpected reflection index");
@@ -909,6 +910,7 @@ pub(super) fn verify(
         Ok(())
     })?;
     let mut last = None;
+    let mut remaining = mxbean_getters.clone();
     let mut targets = 0;
     client_calls::rows(z, "invocations.jsonl", |t: client_invoke::Target| {
         let key = (t.class_id, t.slot);
@@ -932,6 +934,9 @@ pub(super) fn verify(
                 "Missing reflected dependency {name}"
             );
         }
+        if let Some(getter) = remaining.remove(&t.method) {
+            ensure!(getter == t, "Changed reflected MXBean factory {}", t.method);
+        }
         last = Some(key);
         targets += 1;
         Ok(())
@@ -939,6 +944,11 @@ pub(super) fn verify(
     ensure!(
         targets > 0 && targets == h.invocations,
         "Changed reflected target count"
+    );
+    ensure!(
+        remaining.is_empty(),
+        "Missing reflected MXBean factories {:?}",
+        remaining.keys()
     );
     expected.extend([
         h.constructor_init,
