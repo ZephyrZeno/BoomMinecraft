@@ -8,6 +8,7 @@ use super::{
     batch_frames, batch_metadata,
     batch_types::Universe,
     client_bootstrap::native_declaration,
+    client_fields,
     client_graph::{self, LinkInputs},
     client_metadata::{AssemblyPass, Group},
     client_methods,
@@ -454,6 +455,8 @@ fn kernel(
     let resolved = java(c, RESOLVED)?;
     let reflected = java(c, "java/lang/reflect/Method")?;
     let method_field = |name, desc| offset(session, reflected, name, desc);
+    let field = java(c, client_fields::OWNER)?;
+    let field_offset = |name, desc| offset(session, field, name, desc);
     let constructor = java(c, "java/lang/reflect/Constructor")?;
     let ctor_field = |name, desc| offset(session, constructor, name, desc);
     let string = java(c, STRING)?;
@@ -504,6 +507,14 @@ fn kernel(
         ("RESOLVED", resolved),
         ("MEMBER", mn),
         ("TYPE", mt),
+        ("REFLECT_FIELD", field),
+        ("FIELD_OWNER", field_offset("clazz", "Ljava/lang/Class;")?),
+        ("FIELD_TYPE", field_offset("type", "Ljava/lang/Class;")?),
+        ("FIELD_NAME", field_offset("name", "Ljava/lang/String;")?),
+        ("FIELD_SLOT", field_offset("slot", "I")?),
+        ("FIELD_MODS", field_offset("modifiers", "I")?),
+        ("FIELD_TRUSTED", field_offset("trustedFinal", "Z")?),
+        ("FIELD_COUNT", c.nodes.iter().map(|n| n.fields.len()).sum()),
         ("REFLECT_CTOR", constructor),
         ("CTOR_CLASS", ctor_field("clazz", "Ljava/lang/Class;")?),
         ("CTOR_SLOT", ctor_field("slot", "I")?),
@@ -685,6 +696,7 @@ pub(super) fn verify(
             "boom_client_ctor_rows",
             "boom_client_ctor_data",
             "boom_java_unsafe_field_pool",
+            client_fields::INDEX,
             "boom_trace_enter",
             "boom_trace_leave",
             "boom_class_ensure32",
@@ -1029,6 +1041,7 @@ mod tests {
                 && refs.contains(SELECTORS)
                 && refs.contains(HOLDERS)
                 && refs.contains("boom_java_unsafe_field_pool")
+                && refs.contains(client_fields::INDEX)
         );
         Ok(())
     }

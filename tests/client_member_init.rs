@@ -1,5 +1,5 @@
 //! Exercise the published x64 entry with deliberately different layouts for
-//! java.lang.reflect.Method and Constructor. No Java code runs in this test.
+//! Method, Constructor and Field. No Java code runs in this test.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
 use anyhow::Result;
@@ -8,7 +8,7 @@ use anyhow::Result;
 mod client_x64;
 
 #[test]
-fn reflected_constructors_require_an_exact_declaration() -> Result<()> {
+fn reflected_members_require_an_exact_declaration() -> Result<()> {
     let mut kernel = include_str!("../native/kernels/client_handles.asm.inc").to_owned();
     for (tag, value) in [
         ("CLASSES", 2),
@@ -36,6 +36,14 @@ fn reflected_constructors_require_an_exact_declaration() -> Result<()> {
         ("REFLECT_NAME", 16),
         ("REFLECT_RETURN", 24),
         ("REFLECT_PARAMS", 32),
+        ("REFLECT_FIELD", 20),
+        ("FIELD_NAME", 0),
+        ("FIELD_TYPE", 8),
+        ("FIELD_SLOT", 16),
+        ("FIELD_TRUSTED", 20),
+        ("FIELD_MODS", 24),
+        ("FIELD_OWNER", 32),
+        ("FIELD_COUNT", 4),
         ("REFLECT_CTOR", 19),
         ("CTOR_CLASS", 8),
         ("CTOR_SLOT", 0),
@@ -54,6 +62,10 @@ fn reflected_constructors_require_an_exact_declaration() -> Result<()> {
     ] {
         kernel = kernel.replace(&format!("@{tag}@"), &value.to_string());
     }
+    let fields = include_str!("../native/kernels/client_handle_fields.asm.inc");
     let fixture = include_str!("fixtures/client_member_init.asm");
-    client_x64::run("verify_member_init", &format!("{kernel}\n{fixture}"))
+    client_x64::run(
+        "verify_member_init",
+        &format!("{fields}\n{kernel}\n{fixture}"),
+    )
 }

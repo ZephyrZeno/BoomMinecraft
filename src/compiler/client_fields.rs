@@ -53,7 +53,7 @@ pub(super) const SPECS: [Spec; 4] = [
 ];
 pub(super) const SERVICE: &str = "boom_client_reflected_fields";
 const POOL: &str = "boom_java_unsafe_field_pool";
-const INDEX: &str = "boom_client_field_attributes";
+pub(super) const INDEX: &str = "boom_client_field_attributes";
 const PAYLOAD: &str = "boom_client_field_payload";
 const TRUSTED: u32 = 1 << 31;
 

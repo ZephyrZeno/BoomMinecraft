@@ -53,6 +53,8 @@ mh_reflection_carrier:
  je mh_check_exact
  cmp ecx,@REFLECT_CTOR@
  je mh_check_exact
+ cmp ecx,@REFLECT_FIELD@
+ je mh_check_exact
  mov DWORD PTR [rbx],20
  xor eax,eax
  jmp mh_check_exit
@@ -276,6 +278,7 @@ mh_signature:
  jz mh_method_type
  ; A field's type is a Class, not a MethodType.
  mov r8,rdx
+mh_field_type:
  mov rcx,rbx
  lea rdx,boom_java_class_pool
  call boom_java_class_typeid
@@ -287,7 +290,7 @@ mh_signature:
  mov DWORD PTR [rsp+68],0
  jmp mh_name
 mh_reflected:
- ; Both reflected MemberName constructors supply a fresh receiver. Their
+ ; The reflected MemberName constructors supply a fresh receiver. Their
  ; Java bodies set name and type after init returns. Never publish on failure.
  mov rax,QWORD PTR [rdi+@CLASS@]
  or rax,QWORD PTR [rdi+@TOKEN@]
@@ -305,9 +308,19 @@ mh_reflected:
  jz mh_stop
  mov r13,rax
  mov DWORD PTR [rsp+52],0
+ cmp ecx,@REFLECT_FIELD@
+ je mh_reflected_field
  cmp ecx,@REFLECT_CTOR@
  je mh_reflected_ctor
  mov r8,QWORD PTR [r13+@REFLECT_CLASS@]
+ jmp mh_reflected_owner
+mh_reflected_field:
+ ; Keep the validated Field in R13 until its exact UFMP row is known.
+ mov DWORD PTR [rsp+52],040000h
+ mov r8,QWORD PTR [r13+@FIELD_OWNER@]
+ test r8,r8
+ jz mh_bad
+ mov QWORD PTR [rsp+120],r8
  jmp mh_reflected_owner
 mh_reflected_ctor:
  mov DWORD PTR [rsp+52],07020000h
@@ -322,6 +335,13 @@ mh_reflected_owner:
  jae mh_unsupported
  mov DWORD PTR [rsp+56],eax
  mov DWORD PTR [rsp+60],-1
+ test DWORD PTR [rsp+52],040000h
+ jz mh_reflected_executable
+ mov r8,QWORD PTR [r13+@FIELD_TYPE@]
+ test r8,r8
+ jz mh_bad
+ jmp mh_field_type
+mh_reflected_executable:
  test DWORD PTR [rsp+52],020000h
  jz mh_reflected_method
  mov eax,DWORD PTR [r13+@CTOR_SLOT@]
@@ -389,6 +409,13 @@ mh_name:
  jne mh_check_name
  test DWORD PTR [rsp+52],020000h
  jnz mh_owner_key
+ test DWORD PTR [rsp+52],040000h
+ jz mh_reflected_method_name
+ mov rdx,QWORD PTR [r13+@FIELD_NAME@]
+ test rdx,rdx
+ jz mh_bad
+ jmp mh_check_name
+mh_reflected_method_name:
  mov rdx,QWORD PTR [r13+@REFLECT_NAME@]
 mh_check_name:
  test rdx,rdx
@@ -471,10 +498,10 @@ mh_owner:
  add r12,rax
  test DWORD PTR [rsp+52],020000h
  jnz mh_constructor
- cmp DWORD PTR [rsp+48],5
- je mh_rows
  test DWORD PTR [rsp+52],040000h
  jnz mh_field_scan
+ cmp DWORD PTR [rsp+48],5
+ je mh_rows
  mov ecx,DWORD PTR [r12+24]
  or DWORD PTR [rsp+144],ecx
  test DWORD PTR [r12+4],200h
@@ -663,6 +690,9 @@ mh_field_scan:
  je mh_unsupported
  test rax,rax
  jnz mh_field_found
+ ; Reflected fields never search a superclass or interface.
+ cmp DWORD PTR [rsp+48],5
+ je mh_unsupported
  ; Interface fields take precedence over inherited class fields.
  ; Leave an unsearched interface hierarchy unresolved.
  cmp DWORD PTR [r12+24],0
@@ -676,8 +706,41 @@ mh_field_missing:
  mov r15d,5
  jmp mh_lookup_error
 mh_field_found:
+ ; Field64 and the attribute index share one global declaration ID.
+ movzx r15d,WORD PTR [rax+8]
+ and r15d,050DFh
+ mov ecx,DWORD PTR [rax+48]
+ cmp ecx,@FIELD_COUNT@
+ jae mh_bad
+ lea rdx,boom_client_field_attributes
+ mov edx,DWORD PTR [rdx+rcx*4]
+ shr edx,31
+ cmp DWORD PTR [rsp+48],5
+ jne mh_field_flags
+ ; mh_field_lookup has checked the declaring class, name and type.
+ ; Match the remaining Field properties before publishing any state.
+ mov ecx,DWORD PTR [r13+@FIELD_SLOT@]
+ cmp ecx,DWORD PTR [rax+4]
+ jne mh_unsupported
+ cmp r15d,DWORD PTR [r13+@FIELD_MODS@]
+ jne mh_unsupported
+ cmp dl,BYTE PTR [r13+@FIELD_TRUSTED@]
+ jne mh_unsupported
+ ; MemberName(Field, boolean) expects a getter. Java converts a setter.
+ mov ecx,01040000h
+ test r15d,8
+ jz mh_field_getter
+ mov ecx,02040000h
+mh_field_getter:
+ mov DWORD PTR [rsp+52],ecx
+mh_field_flags:
+ test edx,edx
+ jz mh_field_storage
+ test r15d,10h
+ jz mh_bad
+ or r15d,0200000h
+mh_field_storage:
  mov r13,rax
- movzx r15d,WORD PTR [r13+8]
  cmp DWORD PTR [rsp+48],0
  jne mh_field_kind
  cmp DWORD PTR [rsp+60],-1
@@ -898,7 +961,6 @@ mh_field_kind:
  ; get versus put while replacing symbolic modifiers with declared ones.
  mov eax,DWORD PTR [rsp+52]
  and eax,0F000000h
- and r15d,050DFh
  or r15d,eax
  or r15d,040000h
  test r15d,8
@@ -916,6 +978,15 @@ mh_field_instance:
  cmp QWORD PTR [r13+40],0
  jne mh_bad
 mh_field_operation:
+ cmp DWORD PTR [rsp+48],5
+ jne mh_field_named
+ ; Reuse the canonical mirror. No method token, allocation or class init.
+ mov rax,QWORD PTR [rsp+120]
+ mov QWORD PTR [rdi+@CLASS@],rax
+ mov DWORD PTR [rdi+@FLAGS@],r15d
+ xor eax,eax
+ jmp mh_success
+mh_field_named:
  cmp DWORD PTR [rsp+48],0
  jne mh_field_query
  ; Loading the mirror must not initialize the field's declaring class.
