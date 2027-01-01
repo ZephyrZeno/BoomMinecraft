@@ -136,13 +136,12 @@ struct Spec {
     operation: Option<u32>,
 }
 
-// Keep all existing java.base bindings pinned. Only the original management
-// provider has a different declaring module.
+// Keep each management provider pinned to its own JDK module.
 pub(super) fn service_source(owner: &str) -> &'static str {
-    if owner == super::client_management::OWNER {
-        super::client_management::SOURCE
-    } else {
-        "jdk:java.base"
+    match owner {
+        super::client_management::OWNER => super::client_management::SOURCE,
+        super::client_os_management::OWNER => super::client_os_management::SOURCE,
+        _ => "jdk:java.base",
     }
 }
 
@@ -698,7 +697,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 261);
+        assert_eq!(specs.len(), 270);
         for (owner, name, desc, access, op) in super::super::client_management::SPECS {
             assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
                 && s.owner == owner
@@ -709,6 +708,23 @@ mod tests {
             assert_eq!(service_source(owner), "jdk:java.management");
         }
         assert_eq!(service_source("sun/management/Other"), "jdk:java.base");
+        for (i, (owner, name, desc, access, op)) in super::super::client_os_management::SPECS
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(op as usize, i);
+            assert_eq!(service_source(owner), "jdk:jdk.management");
+            assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
+                && s.owner == owner
+                && s.name == name
+                && s.descriptor == desc
+                && s.access == access
+                && s.operation == Some(op)));
+        }
+        assert_eq!(
+            service_source("com/sun/management/internal/Other"),
+            "jdk:java.base"
+        );
         for (owner, name, desc, access, op) in super::super::client_inet::SPECS
             .into_iter()
             .chain([super::super::client_stack_elements::SPEC])

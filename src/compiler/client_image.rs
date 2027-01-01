@@ -140,6 +140,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
             || super::client_inet::IMPORTS.contains(&name.as_str())
             || super::client_jimage::IMPORTS.contains(&name.as_str())
             || super::client_files::IMPORTS.contains(&name.as_str())
+            || super::client_os_management::IMPORTS.contains(&name.as_str())
             || super::client_perf::IMPORTS.contains(&name.as_str())
             || super::client_zip::IMPORTS.contains(&name.as_str())
             || exports.contains(name.strip_prefix("__imp_").unwrap_or(name))
@@ -1230,6 +1231,13 @@ mod tests {
             "CreateFileW",
             "CreateDirectoryW",
             "GetFileTime",
+            "GetCurrentProcess",
+            "GetProcessTimes",
+            "GlobalMemoryStatusEx",
+            "K32GetProcessMemoryInfo",
+            "GetActiveProcessorCount",
+            "GetActiveProcessorGroupCount",
+            "GetSystemTimes",
             "GetEnvironmentStringsW",
             "FreeEnvironmentStringsW",
             "GetEnvironmentStringsA",
@@ -1260,6 +1268,7 @@ mod tests {
             "CreateFileA",
             "CreateDirectoryA",
             "CreateDirectoryExW",
+            "OpenProcess",
             "DeleteFileW",
             "SetEnvironmentVariableW",
             "boom_heap_alloc",

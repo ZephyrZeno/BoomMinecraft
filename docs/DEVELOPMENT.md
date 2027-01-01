@@ -872,6 +872,16 @@ JDK 先通过引导类加载器查找参数组合对应的类，找不到才生�
 
 10 次记录调用的复跑中，`ThreadImpl` 和 `HotSpotThreadImpl` 构造方法均正常返回。另用原映像检查 6 次，合计 16 次都停在 `OperatingSystemImpl.initialize0()`。无账号 `Main` 仍因缺少 `accessToken` 停止。587 项单元测试和 16 项 Windows x64 集成测试通过。
 
+### Windows 系统信息初始化
+
+为 `jdk.management` 的 `OperatingSystemImpl` 接入 9 个 Windows x64 汇编方法。编译器核对加载器、模块、接收者布局和原生声明。汇编运行时确认管理扩展已加载，初始化时记录进程句柄和两组采样基线。进程提交量、物理内存、页面文件和进程 CPU 时间按 [OpenJDK 21 的 Windows 实现](https://github.com/openjdk/jdk21u/blob/master/src/jdk.management/windows/native/libmanagement_ext/OperatingSystemImpl.c)选取计数器。
+
+整机和进程 CPU 负载按相邻采样的计数器差值分别计算，共用互斥锁。首次采样、计数回退、时间尺度变化或取样失败时返回 `-1.0`。同一时刻的重复查询沿用已有结果。由于 [GetSystemTimes](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes) 在多个处理器组上只统计调用线程所在的主处理器组，此时整机负载返回不可用。尚未验证与 JDK 的负载采样数值一致性。
+
+无账号启动使用 133 份动态类，未解析符号从 2,204 降至 2,197 个。两项负载查询此前没有未解析引用。8 次单独检查均观察到 `initialize0()` 执行一次，其余 8 个查询由独立集成测试覆盖。10 次调用跟踪确认系统信息类初始化和管理对象获取均已返回。另用原映像复跑 6 次，共 16 次均停在 `MemoryImpl.<clinit>` 字节码偏移 36 调用的 `getMemoryManagers0()`。
+
+587 项单元测试和 17 项 Windows x64 集成测试通过。原版客户端仍有 68,224 / 71,190 个带字节码的方法生成汇编。无账号入口仍缺少 `accessToken`，未进入主菜单或世界。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

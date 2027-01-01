@@ -66,6 +66,7 @@ mod client_modules;
 mod client_natives;
 mod client_nesting;
 mod client_nio;
+mod client_os_management;
 mod client_output;
 mod client_perf;
 mod client_phase2;
