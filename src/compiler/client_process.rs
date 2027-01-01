@@ -193,7 +193,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 57..62 construct addresses, report lookup failure, and encode names.
 // Slot 62 and the existing Class.getName at 44 serve StackTraceElement.
 // Slot 63 constructs a bounds exception for a FileOutputStream slice.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 64] = [
+// Slots 64 and 65 create the VM's heap pool and collector through the JDK.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 66] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -438,7 +439,17 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 64] = [
         "(Ljava/lang/String;)V",
         1,
     ),
+    super::client_heap_management::FACTORIES[0],
+    super::client_heap_management::FACTORIES[1],
 ];
+
+fn callback_source(owner: &str) -> &'static str {
+    if owner == super::client_heap_management::HELPER {
+        super::client_management::SOURCE
+    } else {
+        "jdk:java.base"
+    }
+}
 
 pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) -> Result<()> {
     for (i, &(owner, name, desc, flags)) in CALLBACKS.iter().enumerate() {
@@ -453,7 +464,7 @@ pub(super) fn capture(h: &Header, slots: &mut [Option<usize>; CALLBACKS.len()]) 
             .next()
             .with_context(|| format!("Missing VM callback {owner}.{name}{desc}"))?;
         ensure!(
-            h.origin.source_id == "jdk:java.base"
+            h.origin.source_id == callback_source(owner)
                 && h.origin.loader == "bootstrap"
                 && h.origin.generated.is_none()
                 && matches.next().is_none()
@@ -1024,7 +1035,7 @@ pub(super) fn build(
         let m = &frames[i];
         ensure!(
             m.assembly_emitted
-                && m.source_id == "jdk:java.base"
+                && m.source_id == callback_source(owner)
                 && m.loader == "bootstrap"
                 && m.class_name == owner
                 && m.name == name

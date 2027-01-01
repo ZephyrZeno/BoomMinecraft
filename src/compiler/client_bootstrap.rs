@@ -139,7 +139,12 @@ struct Spec {
 // Keep each management provider pinned to its own JDK module.
 pub(super) fn service_source(owner: &str) -> &'static str {
     match owner {
-        super::client_management::OWNER => super::client_management::SOURCE,
+        super::client_management::OWNER | super::client_heap_management::OWNER => {
+            super::client_management::SOURCE
+        }
+        name if super::client_heap_management::SUPPORT.contains(&name) => {
+            super::client_management::SOURCE
+        }
         super::client_os_management::OWNER => super::client_os_management::SOURCE,
         _ => "jdk:java.base",
     }
@@ -312,6 +317,7 @@ impl Services {
             .chain(client_handles::SUPPORT)
             .chain(client_arrays::support())
             .chain(client_phase2::SUPPORT)
+            .chain(super::client_heap_management::SUPPORT)
             .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER, super::client_fields::OWNER])
@@ -442,6 +448,7 @@ impl Services {
             .chain(client_handles::SUPPORT)
             .chain(client_arrays::support())
             .chain(client_phase2::SUPPORT)
+            .chain(super::client_heap_management::SUPPORT)
             .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER, super::client_fields::OWNER])
@@ -697,8 +704,19 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 270);
-        for (owner, name, desc, access, op) in super::super::client_management::SPECS {
+        assert_eq!(specs.len(), 272);
+        use super::super::client_heap_management as beans;
+        assert_eq!(
+            client_process::CALLBACKS[beans::CALLBACKS],
+            beans::FACTORIES
+        );
+        for owner in beans::SUPPORT {
+            assert_eq!(service_source(owner), "jdk:java.management");
+        }
+        for (owner, name, desc, access, op) in super::super::client_management::SPECS
+            .into_iter()
+            .chain(beans::SPECS)
+        {
             assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
                 && s.owner == owner
                 && s.name == name

@@ -6,8 +6,9 @@ use super::{
     batch_class_bootstrap::Method,
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
-    batch_frames, client_bootstrap, client_files as files, client_graph, client_jimage as image,
-    client_loader as loader, client_management as management, client_memory as memory,
+    batch_frames, client_bootstrap, client_files as files, client_graph,
+    client_heap_management as beans, client_jimage as image, client_loader as loader,
+    client_management as management, client_memory as memory,
     client_metadata::{AssemblyPass, Group},
     client_modules as modules, client_nio as nio, client_os_management as os,
     client_output as output, client_perf as perf,
@@ -260,6 +261,7 @@ pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'sta
         .chain(zip::SPECS)
         .chain(management::SPECS)
         .chain(os::SPECS)
+        .chain(beans::SPECS)
 }
 
 pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 6]> {
@@ -285,7 +287,7 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
                 | zip::CRC
                 | zip::ADLER => 0x21,
                 files::FD | perf::OWNER => 0x31,
-                image::BUFFER | nio::OWNER | management::OWNER | os::OWNER => 0x20,
+                image::BUFFER | nio::OWNER | management::OWNER | os::OWNER | beans::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
                 BOOT | loader::PHANTOM | paths::THROWABLE | ATOMIC_LONG => 0x21,
                 loader::LOADER | loader::REFERENCE => 0x421,
@@ -417,6 +419,8 @@ pub(super) fn build(
     body.push_str(&management::emit(session, vm)?);
     let system = session.catalog().lookup("bootstrap", os::OWNER)?;
     body.push_str(&os::emit(session, system)?);
+    let heap = session.catalog().lookup("bootstrap", beans::OWNER)?;
+    body.push_str(&beans::emit(session, &callbacks[beans::CALLBACKS])?);
     let inflater = java(session.catalog(), zip::INFLATER)?;
     let crc = java(session.catalog(), zip::CRC)?;
     let adler = java(session.catalog(), zip::ADLER)?;
@@ -447,6 +451,7 @@ pub(super) fn build(
             _ if m.class_id == counters => perf::SERVICE,
             _ if m.class_id == vm => management::SERVICE,
             _ if m.class_id == system => os::SERVICE,
+            _ if m.class_id == heap => beans::SERVICE,
             "initIDs" if m.class_id == raf => files::IDS,
             _ if m.class_id == raf => files::RANDOM,
             _ if m.class_id == input || m.class_id == fd => files::READER,
@@ -540,6 +545,7 @@ pub(super) fn verify(
     image::verify(defs, refs, owners, ids)?;
     management::verify(defs, refs, &headers[management::OWNER])?;
     os::verify(defs, refs, &headers[os::OWNER])?;
+    beans::verify(link, defs, refs, headers, &ids[beans::CALLBACKS])?;
     memory::verify(defs, refs)?;
     nio::verify(defs, refs, owners, ids[27])?;
     files::verify(defs, refs, owners, ids)?;

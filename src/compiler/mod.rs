@@ -45,6 +45,7 @@ mod client_fields;
 mod client_files;
 mod client_graph;
 mod client_handles;
+mod client_heap_management;
 mod client_hidden;
 pub(crate) mod client_image;
 mod client_inet;
