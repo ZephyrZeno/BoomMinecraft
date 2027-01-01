@@ -1,7 +1,10 @@
 //! Link the verified client graph for a no-account startup diagnostic.
 //! Missing Java providers get distinct non-returning *stops*. They stay
 //! unresolved for application linking, even when the diagnostic PE runs.
-use super::client_entry::{LOGGING, LaunchInputs, SWITCH, TIMER};
+use super::{
+    client_entry::{Initializer, LOGGING, LaunchInputs, SWITCH, TIMER},
+    client_hidden,
+};
 use crate::{
     assembly_cache,
     files::{self, FileDigest},
@@ -942,6 +945,58 @@ fn validate_route(selector: &str, stop: &Stop) -> Result<()> {
     Ok(())
 }
 
+// The timer can request different classes in fresh processes with the same
+// image. Keep the first observation intact, then try to discover a second
+// source before rebuilding. Never replay Main or change the linked slot map.
+const TIMER_REPLAYS: usize = 3;
+
+fn initializer_checks(
+    targets: [Initializer; 3],
+    rebuild: bool,
+    pending: &mut client_hidden::Pending,
+    plan: &client_hidden::Plan,
+    sources: &client_hidden::Sources,
+    mut child: impl FnMut(&str) -> Result<(Stop, Vec<u8>)>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let mut check = |selector: &str, target: Initializer| -> Result<_> {
+        let (result, bytes) = child(selector)?;
+        validate_route(selector, &result)?;
+        let observation =
+            pending.observe(&bytes, plan, sources, can_capture(&result, plan, &bytes))?;
+        let (matched, initialized) = observation.masks();
+        eprintln!(
+            "BoomAOT: {}.<clinit> exit {}, matched {matched}, initialized {initialized}, requested {} bytes, queued {}",
+            result.stage,
+            result.exit,
+            observation.requested.as_ref().map_or(0, |f| f.size),
+            observation.queued
+        );
+        let record = json!({"target":target,"isolated":true,"main_invoked":false,
+            "completed":result.exit==91,"hidden_forms":observation,"stop":result});
+        Ok((record, observation))
+    };
+    let [log, switch, timer] = targets;
+    let mut primary = Vec::with_capacity(3);
+    let mut replays = Vec::new();
+    for (selector, target) in [("L", log), ("S", switch), ("T", timer)] {
+        let (record, first) = check(selector, target)?;
+        primary.push(record);
+        if selector == "T" && rebuild && first.queued && plan.forms.len() + 1 < client_hidden::LIMIT
+        {
+            for _ in 0..TIMER_REPLAYS {
+                let (record, next) = check(selector, target)?;
+                replays.push(record);
+                // Only a repeated request warrants another sample. A new
+                // class, a different stop or a completed check ends the batch.
+                if next.requested != first.requested {
+                    break;
+                }
+            }
+        }
+    }
+    Ok((primary, replays))
+}
+
 pub(crate) fn launch(
     root: &Path,
     inputs: &LaunchInputs,
@@ -990,35 +1045,32 @@ pub(crate) fn launch(
                 .context("Unknown startup exception class")
         })
         .transpose()?;
-    let mut checks = Vec::new();
-    if let Some([log, switch, timer]) = inputs.initializers
+    let (checks, replays) = if let Some(targets) = inputs.initializers
         && stop.stage == "Main.main"
         && stop.exit == 87
         && stop.cleanup_error.is_none()
         && exception.is_some_and(|n| n == "joptsimple/MissingRequiredOptionsException")
     {
-        // Keep Main's real stop. Each extra child starts from a fresh heap
-        // and exits before the application argument array is constructed.
-        for (selector, target) in [("L", log), ("S", switch), ("T", timer)] {
-            let dir = tempfile::Builder::new()
-                .prefix("initializer-")
-                .tempdir_in(work.path())?;
-            let (result, bytes) = run(dir.path(), &exe, &missing, selector)?;
-            dir.close()?;
-            validate_route(selector, &result)?;
-            let observation =
-                pending.observe(&bytes, plan, sources, can_capture(&result, plan, &bytes))?;
-            let (matched, initialized) = observation.masks();
-            eprintln!(
-                "BoomAOT: {}.<clinit> exit {}, matched {matched}, initialized {initialized}, requested {} bytes",
-                result.stage,
-                result.exit,
-                observation.requested.as_ref().map_or(0, |f| f.size)
-            );
-            checks.push(json!({"target":target,"isolated":true,"main_invoked":false,
-                "completed":result.exit==91,"hidden_forms":observation,"stop":result}));
-        }
-    }
+        // Every initial check and replay gets a private working directory,
+        // a fresh heap and its own process, all from this verified PE.
+        initializer_checks(
+            targets,
+            rebuild_checks,
+            &mut pending,
+            plan,
+            sources,
+            |selector| {
+                let dir = tempfile::Builder::new()
+                    .prefix("initializer-")
+                    .tempdir_in(work.path())?;
+                let result = run(dir.path(), &exe, &missing, selector)?;
+                dir.close()?;
+                Ok(result)
+            },
+        )?
+    } else {
+        (Vec::new(), Vec::new())
+    };
     work.close()?;
     let added = pending.publish(sources)?;
     let detail = match stop.exit {
@@ -1051,7 +1103,7 @@ pub(crate) fn launch(
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"linker":linker,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
         "entry_sha256":files::digest_bytes(body.as_bytes()).sha256,
-        "initializer_checks":checks,"hidden_forms_added":added,
+        "initializer_checks":checks,"initializer_replays":replays,"hidden_forms_added":added,
         "hidden_forms":forms,"early_classes":inputs.early,"unresolved":missing,"missing_method":method,"exception_class":exception,"stop":stop
     });
     files::write_atomic(
@@ -1069,7 +1121,7 @@ pub(crate) fn launch(
     } else {
         format!(
             "另有 {} 次隔离类初始化诊断，新增 {added} 份待编译的 JDK 动态类。",
-            checks.len()
+            checks.len() + replays.len()
         )
     };
     Ok(Some(format!(
@@ -1513,6 +1565,131 @@ mod tests {
         failed[15] = 258;
         assert!(decode_workers(failed, 1, 0).is_err());
         assert_eq!(decode_workers(failed, 1, 6)?.error, 258);
+        Ok(())
+    }
+
+    // H and P are valid, distinct generator routes. A dash is a completed
+    // initializer. X carries bytes from a mismatched Java stack.
+    fn replay_case(
+        rebuild: bool,
+        requests: &[u8],
+    ) -> Result<(Vec<Value>, Vec<Value>, Vec<FileDigest>)> {
+        let dir = tempfile::tempdir()?;
+        let identity = "b".repeat(64);
+        let sources = client_hidden::Sources::read(dir.path(), &identity)?;
+        let mut plan = client_hidden::Plan::default();
+        plan.native = (8, 17);
+        plan.chain = [(1, 2), (3, 4), (5, 6), (5, 7)];
+        plan.proxies.native = (8, 18);
+        plan.proxies.chain = [(1, 3), (7, 5)];
+        let mut pending = client_hidden::Pending::default();
+        let mut routes = String::new();
+        let mut script = requests.iter();
+        let targets = [Initializer {
+            class: 10,
+            method: 20,
+        }; 3];
+        let (checks, replays) = initializer_checks(
+            targets,
+            rebuild,
+            &mut pending,
+            &plan,
+            &sources,
+            |selector| {
+                routes.push_str(selector);
+                let stage = match selector {
+                    "L" => 19,
+                    "S" => 20,
+                    "T" => 21,
+                    _ => unreachable!(),
+                };
+                let request = if stage == 21 {
+                    *script.next().expect("unexpected timer replay")
+                } else {
+                    b'-'
+                };
+                let mut data = [0u8; REPORT_BYTES];
+                let (exit, site, body) = match request {
+                    b'H' | b'X' => (86, 1, client_hidden::tests::fixture()),
+                    b'P' => (86, 2, super::super::client_proxy::tests::fixture()),
+                    b'-' => (91, 0, vec![]),
+                    _ => unreachable!(),
+                };
+                for (i, n) in [
+                    (0, 0x4D4F4F42u32),
+                    (1, 5),
+                    (2, stage),
+                    (3, exit),
+                    (4, site),
+                    (10, 15),
+                    (524, 2),
+                ] {
+                    data[i * 4..i * 4 + 4].copy_from_slice(&n.to_le_bytes());
+                }
+                let mut stop = decode(&data, exit as i32, &["boom_m17".into(), "boom_m18".into()])?;
+                let chain: &[(usize, usize)] = match request {
+                    b'H' => &plan.chain,
+                    b'P' | b'X' => &plan.proxies.chain,
+                    _ => &[],
+                };
+                stop.frames = chain
+                    .iter()
+                    .map(|&(class, method)| Frame {
+                        class: class as u32,
+                        method: method as u32,
+                        pc: 0,
+                    })
+                    .collect();
+                let mut bytes = client_hidden::MAGIC.to_vec();
+                bytes.extend((body.len() as u32).to_le_bytes());
+                bytes.resize(client_hidden::TRAILER, 0);
+                bytes.extend(body);
+                Ok((stop, bytes))
+            },
+        )?;
+        assert_eq!(routes, format!("LS{}", "T".repeat(requests.len())));
+        assert_eq!(checks.len(), 3);
+        let added = pending.publish(&sources)?;
+        let next = client_hidden::Sources::read(dir.path(), &identity)?.fingerprints();
+        assert_eq!(added, next.len());
+        Ok((checks, replays, next))
+    }
+
+    #[test]
+    fn initializer_replays_publish_different_definitions_in_observed_order() -> Result<()> {
+        for sequence in [b"HHP", b"PPH"] {
+            let (checks, extra, next) = replay_case(true, sequence)?;
+            assert_eq!(extra.len(), 2);
+            assert_eq!(next.len(), 2);
+            assert_eq!(checks[2]["hidden_forms"]["queued"], true);
+            assert_eq!(extra[0]["hidden_forms"]["queued"], false);
+            assert_eq!(extra[1]["hidden_forms"]["queued"], true);
+            assert_eq!(checks[2]["hidden_forms"]["requested"], json!(next[0]));
+            assert_eq!(extra[0]["hidden_forms"]["requested"], json!(next[0]));
+            assert_eq!(extra[1]["hidden_forms"]["requested"], json!(next[1]));
+            assert_ne!(next[0], next[1]);
+            for sample in extra {
+                assert_eq!(sample["isolated"], true);
+                assert_eq!(sample["main_invoked"], false);
+                assert_eq!(sample["stop"]["stage"], TIMER);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn initializer_replays_are_bounded_and_validate_each_child() -> Result<()> {
+        assert!(replay_case(false, b"H")?.1.is_empty());
+        assert!(replay_case(true, b"-")?.1.is_empty());
+        let (_, extra, next) = replay_case(true, &[b'H'; TIMER_REPLAYS + 1])?;
+        assert_eq!(extra.len(), TIMER_REPLAYS);
+        assert_eq!(next.len(), 1);
+        let (checks, extra, next) = replay_case(true, b"H-")?;
+        assert_eq!(checks[2]["completed"], false);
+        assert_eq!(extra[0]["completed"], true);
+        assert_eq!(next.len(), 1);
+        let e = replay_case(true, b"HX").unwrap_err();
+        assert!(e.to_string().contains("outside the generator"));
         Ok(())
     }
 
