@@ -78,6 +78,8 @@ pub(super) struct Replay {
     checked: Ids,
     pub methods: usize,
     pub count: usize,
+    pub prefixes: usize,
+    pub prefix_methods: usize,
 }
 
 impl Replay {
@@ -143,20 +145,72 @@ impl Replay {
             && prior.volatile.range(first..end).next().is_none()
     }
 
-    // Earlier waves may insert, split or move entire packs. Use the first
-    // required method to find the old range, then check the complete wave
-    // against today's frontier and the old in-memory pack identities.
+    // A few hidden methods can follow tens of thousands of ordinary
+    // methods. Reuse only complete packs before the first difference. The
+    // last pack may have been flushed early at the end of the old wave.
+    fn prefix(
+        wave: &mut Wave,
+        needed: &Ids,
+        base: usize,
+        first: usize,
+        prior: &RetryPacks,
+    ) -> Option<()> {
+        let common = wave
+            .methods
+            .iter()
+            .zip(needed)
+            .take_while(|(m, id)| m.id == **id && m.class_id < base)
+            .count();
+        let limit = wave.methods[..common].last()?.id;
+        let count = wave
+            .objects
+            .iter()
+            .take(wave.objects.len().saturating_sub(1))
+            .enumerate()
+            .take_while(|(offset, pack)| {
+                let index = first + offset;
+                pack.members.last().is_some_and(|&id| id <= limit)
+                    && prior.packs.get(index) == Some(*pack)
+                    && !prior.volatile.contains(&index)
+            })
+            .count();
+        let end = *wave.objects[..count].last()?.members.last()?;
+        let stop = wave.methods[..common].partition_point(|m| m.id <= end);
+        // Diagnostics belong to the method stream but have no COFF body.
+        // Require exact agreement up to the boundary, including their gaps.
+        if !wave.methods[..stop]
+            .iter()
+            .filter(|m| m.diagnostic.is_none())
+            .map(|m| m.id)
+            .eq(wave.objects[..count]
+                .iter()
+                .flat_map(|p| p.members.iter().copied()))
+        {
+            return None;
+        }
+        wave.methods.truncate(stop);
+        wave.objects.truncate(count);
+        Some(())
+    }
+
+    // Earlier waves may insert, split or move entire packs. The first
+    // required method only locates a candidate for the current frontier.
     fn candidate(
         &mut self,
         base: usize,
         prior: Option<&RetryPacks>,
         needed: &Ids,
     ) -> Result<Option<(usize, Wave)>> {
-        let Some((first, wave)) = needed.first().and_then(|m| self.waves.remove(m)) else {
+        let Some((first, mut wave)) = needed.first().and_then(|m| self.waves.remove(m)) else {
             return Ok(None);
         };
         let prior = prior.context("Missing translation retry")?;
-        Ok(Self::matches(&wave, needed, base, first, prior).then_some((first, wave)))
+        if !Self::matches(&wave, needed, base, first, prior)
+            && Self::prefix(&mut wave, needed, base, first, prior).is_none()
+        {
+            return Ok(None);
+        }
+        Ok(Some((first, wave)))
     }
 
     // A rejected class may occur again after the fallback translation.
@@ -216,8 +270,13 @@ impl Replay {
                 return Ok(None);
             }
         }
-        self.count += 1;
-        self.methods += wave.methods.len();
+        if wave.methods.len() == needed.len() {
+            self.count += 1;
+            self.methods += wave.methods.len();
+        } else {
+            self.prefixes += 1;
+            self.prefix_methods += wave.methods.len();
+        }
         Ok(Some((first, wave)))
     }
 }
@@ -469,6 +528,116 @@ mod tests {
         bytes[0] ^= 1;
         fs::write(path, bytes)?;
         assert!(Replay::open(Some(&prior), &next, "ir").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn partial_wave_stops_before_hidden_changed_or_volatile_packs() -> Result<()> {
+        let make = || {
+            let mut methods: Vec<_> = (7..=13).map(method).collect();
+            methods[1].diagnostic = Some("withheld".into());
+            methods[5].class_id = 20;
+            methods[6].class_id = 21;
+            let objects = [[7, 9], [10, 11], [12, 13]]
+                .map(|ids| {
+                    let mut obj = wave().objects.pop().unwrap();
+                    obj.members = Ids::from(ids);
+                    obj
+                })
+                .into();
+            Wave { methods, objects }
+        };
+        let mut old = prior(Path::new("."));
+        old.packs = make().objects;
+        let needed: Ids = (7..=14).collect();
+        for (ids, packs, last) in [
+            (needed.clone(), 2, 11),
+            ((7..=13).collect(), 2, 11),
+            (Ids::from([7, 8, 9, 10, 12, 13]), 1, 9),
+            ((7..=9).collect(), 1, 9),
+        ] {
+            let mut replay = Replay::index(vec![make()])?;
+            let (offset, row) = replay.candidate(20, Some(&old), &ids)?.unwrap();
+            assert_eq!(offset, 0);
+            assert_eq!(row.objects, old.packs[..packs]);
+            assert!(row.methods.iter().map(|m| m.id).eq(7..=last));
+            assert!(row.methods[1].diagnostic.is_some());
+        }
+        let take = |row: Wave, old: &RetryPacks| -> Result<Option<(usize, Wave)>> {
+            Replay::index(vec![row])?.candidate(20, Some(old), &needed)
+        };
+        let mut early = make();
+        early.methods[2].class_id = 20;
+        assert!(take(early, &old)?.is_none());
+        let mut inconsistent = make();
+        inconsistent.methods[1].diagnostic = None;
+        assert!(take(inconsistent, &old)?.is_none());
+        let mut changed = make();
+        changed.objects[0].members.remove(&7);
+        assert!(take(changed, &old)?.is_none());
+        old.volatile.insert(1);
+        assert_eq!(take(make(), &old)?.unwrap().1.objects.len(), 1);
+        old.volatile.insert(0);
+        assert!(take(make(), &old)?.is_none());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn growing_frontier_recompiles_the_open_tail_and_merges_actual_imports() -> Result<()> {
+        use super::super::tests::pack_input;
+        let a = tempfile::tempdir()?;
+        let b = tempfile::tempdir()?;
+        let mut first = Packs::new(a.path(), 1, None)?;
+        let mut old = Wave::default();
+        for id in [7, 8, 9] {
+            old.methods.push(method(id));
+            first.submit(
+                pack_input(id),
+                &mut old,
+                &mut LinkInputs::default(),
+                &mut Names::new(),
+            )?;
+        }
+        let prior = first.snapshot(vec![serde_json::from_slice(&serde_json::to_vec(&old)?)?]);
+        let mut replay = Replay::index(vec![old])?;
+        let needed = Ids::from([7, 8, 9, 10]);
+        let (from, mut wave) = replay.candidate(20, Some(&prior), &needed)?.unwrap();
+        assert_eq!(wave.objects.len(), 2);
+        let mut packs = Packs::new(b.path(), 2, Some(prior))?;
+        let mut state = LinkInputs::default();
+        let mut refs = Names::new();
+        packs.restore_wave(
+            from,
+            &mut wave,
+            &mut state,
+            &mut refs,
+            &mut Default::default(),
+        )?;
+        let mut tail = pack_input(9);
+        tail.body.push_str(&pack_input(10).body);
+        tail.members.insert(10);
+        wave.methods.extend([method(9), method(10)]);
+        packs.submit(tail, &mut wave, &mut state, &mut refs)?;
+        packs.flush(&mut wave, &mut state, &mut refs)?;
+        assert_eq!((packs.reused, packs.next), (2, 3));
+        assert!(wave.methods.iter().map(|m| m.id).eq(needed.iter().copied()));
+        assert_eq!(wave.objects[2].members, Ids::from([9, 10]));
+        for (i, p) in wave.objects.iter().enumerate() {
+            verify_source(b.path(), i, p)?;
+        }
+        assert!(
+            needed
+                .iter()
+                .all(|id| state.defines(&format!("boom_m{id}_body")))
+        );
+        assert_eq!(
+            refs,
+            needed
+                .iter()
+                .map(|id| format!("boom_m{}", id + 100))
+                .collect()
+        );
         Ok(())
     }
 

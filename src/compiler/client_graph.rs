@@ -914,12 +914,29 @@ pub(super) fn build(
             break;
         }
         refs.clear();
-        if let Some((from, mut wave)) = replay.take(&scope, &packs, session, &archives, &needed)? {
-            packs.restore_wave(from, &mut wave, &mut state, &mut refs, sites)?;
-            graph.waves.push(wave);
-            continue;
-        }
-        let wanted = needed
+        let mut wave = Wave::default();
+        let suffix;
+        let remaining = if let Some((from, mut restored)) =
+            replay.take(&scope, &packs, session, &archives, &needed)?
+        {
+            packs.restore_wave(from, &mut restored, &mut state, &mut refs, sites)?;
+            if restored.methods.len() == needed.len() {
+                graph.waves.push(restored);
+                continue;
+            }
+            // The restored prefix ends at a completed pack. Keep one wave,
+            // including both sets of imports, and retranslate the entire tail.
+            wave = restored;
+            suffix = needed
+                .iter()
+                .skip(wave.methods.len())
+                .copied()
+                .collect::<Ids>();
+            &suffix
+        } else {
+            &needed
+        };
+        let wanted = remaining
             .iter()
             .map(|id| {
                 owners
@@ -928,12 +945,11 @@ pub(super) fn build(
                     .context("Unknown direct method in client object")
             })
             .collect::<Result<Ids>>()?;
-        let mut wave = Wave::default();
         let mut pack = PackSource::default();
         translate_wave(
             session,
             &wanted,
-            &needed,
+            remaining,
             &archives,
             packs.width,
             |item, body| {
@@ -982,6 +998,12 @@ pub(super) fn build(
             replay.count,
             replay.methods,
             replay.checked_classes()
+        );
+    }
+    if replay.prefixes > 0 {
+        eprintln!(
+            "BoomAOT: reused complete packs from {} partial waves ({} additional method records)",
+            replay.prefixes, replay.prefix_methods
         );
     }
     let mut next = packs.snapshot(graph.waves);
