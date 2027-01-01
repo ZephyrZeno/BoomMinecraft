@@ -7,6 +7,8 @@ EXTERN boom_client_jimage_open:PROC
 EXTERN boom_client_jimage_close:PROC
 EXTERN boom_client_memory_open:PROC
 EXTERN boom_client_memory_close:PROC
+EXTERN boom_builtin_net_platform_close:PROC
+EXTERN boom_builtin_net_pool:BYTE
 EXTERN boom_random_access_file_io_drain:PROC
 EXTERN boom_class_ensure32:PROC
 EXTERN boom_client_init_pool:BYTE
@@ -395,7 +397,9 @@ close_native_memory:
  cmp DWORD PTR [receipt+8],0
  je close_memory
  cmp DWORD PTR [receipt+8],17
- jae close_memory
+ je close_memory
+ cmp DWORD PTR [receipt+8],18
+ je close_memory
  call boom_random_access_file_io_drain
  test eax,eax
  jz close_memory
@@ -414,14 +418,21 @@ close_module_image:
  lea rcx,frames
  call boom_client_jimage_close
  test eax,eax
- jz submit
+ jz close_network
  cmp DWORD PTR [receipt+44],0
  jne another_owner_failed
  mov DWORD PTR [receipt+44],7
- jmp submit
+ jmp close_network
 another_owner_failed:
  ; Even codes 8, 10 and 12 also report module close failure when odd.
  inc DWORD PTR [receipt+44]
+close_network:
+ ; No Java user remains. A cold network owner has no Winsock reference.
+ lea rcx,boom_builtin_net_pool
+ call boom_builtin_net_platform_close
+ test eax,eax
+ jz submit
+ or DWORD PTR [receipt+44],16
  jmp submit
 worker_error:
  mov DWORD PTR [receipt+44],6

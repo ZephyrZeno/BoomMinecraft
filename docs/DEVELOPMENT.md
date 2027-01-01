@@ -677,6 +677,16 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 打包版的计时器诊断通过了读取 `@Order` 的代理和 XML 配置构造。4 轮编译共保留 52 份动态定义，最终镜像包含 507,300 个方法体，其中 68,224 个来自原版客户端 JAR。Log4j 获取本机名时，在 `InetAddress.<clinit>` 偏移 43 处请求原生方法 `InetAddress.init()V`。复用缓存后停点相同。普通无账号启动仍停在 `Main.main` 的 `accessToken` 检查，2,223 个未解析符号保持不变。
 
+### 本机名与地址初始化
+
+[地址适配](../src/compiler/client_inet.rs)按当前 JDK 和客户端对象布局生成 `InetAddress`、`Inet4Address`、`Inet6Address` 的缓存、原生入口和栈帧记录。启动编译保留读取系统编码、构造字符串和解析布尔值所需的 4 个原始方法，其中新增 `StaticProperty.jnuEncoding`。本轮复用 1,643 / 1,644 个依赖包。
+
+[汇编初始化入口](../native/kernels/client_inet.asm.inc)读取原版保存的 `java.net.preferIPv4Stack`，通过已编译的 `Boolean.parseBoolean` 解析。协议查询和本机名读取共享同一份 Winsock 状态。退出时先等待工作线程和信号调度器，再释放网络资源。关闭失败会保留其他资源的清理错误。
+
+打包版接入 7 个原生方法，未解析符号从 2,223 降到 2,216。两次计时器跟踪中，基础地址初始化、IPv4 和 IPv6 支持查询、`Inet6AddressImpl.getLocalHostName` 均各成功返回一次。每个进程各启动和清理一次 Winsock，结束时没有活动借用或未关闭的探测套接字。尚未执行两个地址子类的初始化和 IPv4 实现的本机名读取。
+
+冷启动和缓存复用时，隔离检查都在把本机名解析为地址列表时请求 `Inet6AddressImpl.lookupAllHostAddr(String, int)`。普通无账号启动没有调用这些网络方法，仍停在原版 `Main.main` 的必填参数检查。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

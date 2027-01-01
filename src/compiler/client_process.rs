@@ -8,8 +8,9 @@ use super::{
     batch_compile::{Symbols, write_unit},
     batch_frames::FrameMethod,
     batch_literals, batch_metadata, client_calls, client_domains, client_graph,
+    client_inet as inet,
     client_metadata::{self, Group},
-    client_stack_walk as walk,
+    client_stack_walk as walk, inet_address,
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -138,20 +139,25 @@ const SERVICES: [Spec; 10] = [
 ];
 
 pub(super) fn specs() -> impl Iterator<Item = Spec> {
-    SERVICES.into_iter().chain(TRACED)
+    SERVICES.into_iter().chain(TRACED).chain(inet::SPECS)
 }
 
 pub(super) fn traced(owner: &str, name: &str) -> bool {
-    TRACED.iter().any(|s| s.0 == owner && s.1 == name)
+    TRACED
+        .iter()
+        .chain(&inet::SPECS)
+        .any(|s| s.0 == owner && s.1 == name)
 }
 
 fn owner_access(owner: &str) -> Result<u16> {
     match owner {
-        SIGNAL | ACCESS | client_domains::CLASS => Ok(0x31),
-        ENVIRONMENT | walk::FACTORY => Ok(0x30),
+        SIGNAL | ACCESS | client_domains::CLASS | inet_address::IPV4 | inet_address::IPV6 => {
+            Ok(0x31)
+        }
+        ENVIRONMENT | walk::FACTORY | inet::IMPL4 | inet::IMPL6 => Ok(0x30),
         walk::WALKER => Ok(0x420),
         TIME_ZONE => Ok(0x421),
-        THREAD | OBJECT | ERROR_MODE => Ok(0x21),
+        THREAD | OBJECT | ERROR_MODE | inet_address::OWNER => Ok(0x21),
         _ => anyhow::bail!("Unknown process native owner"),
     }
 }
@@ -159,6 +165,7 @@ fn owner_access(owner: &str) -> Result<u16> {
 pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
     TRACED
         .into_iter()
+        .chain(inet::SPECS)
         .map(|s| super::client_bootstrap::native_declaration(c, owner_access(s.0)?, s))
         .collect()
 }
@@ -178,7 +185,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 45..49 construct the verified client's signer and certificate path.
 // Slot 49 invokes AbstractStackWalker.doStackWalk with a live trace cursor.
 // Slots 50..53 wrap a failed initializer and build a later lookup error.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 53] = [
+// Slots 53..57 parse the network preference and decode the local host name.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 57] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -371,6 +379,30 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 53] = [
         "initCause",
         "(Ljava/lang/Throwable;)Ljava/lang/Throwable;",
         0x21,
+    ),
+    (
+        "java/lang/Boolean",
+        "parseBoolean",
+        "(Ljava/lang/String;)Z",
+        9,
+    ),
+    (
+        "java/lang/String",
+        "<init>",
+        "([BLjava/nio/charset/Charset;)V",
+        1,
+    ),
+    (
+        "java/nio/charset/Charset",
+        "forName",
+        "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+        9,
+    ),
+    (
+        "jdk/internal/util/StaticProperty",
+        "jnuEncoding",
+        "()Ljava/lang/String;",
+        9,
     ),
 ];
 
@@ -992,6 +1024,7 @@ pub(super) fn build(
         shape.value_offset,
         shape.coder_offset,
     )?);
+    inet::append(&mut body, s, strings, &ids[inet::CALLBACKS])?;
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in specs() {
         let class_id = java(s.catalog(), owner)?;
@@ -1039,7 +1072,7 @@ pub(super) fn build(
                 ("boom_provider_access_pool", client_domains::SERVICE)
             }
             (ACCESS, _) => ("boom_provider_access_pool", "boom_provider_access_service"),
-            _ => anyhow::bail!("Unknown process native"),
+            _ => inet::binding(owner, name)?,
         };
         let adapter = if traced(owner, name) {
             super::batch_frames::native_adapter
@@ -1129,6 +1162,7 @@ pub(super) fn verify(
         );
     }
     walk::verify(defs, refs)?;
+    inet::verify(defs, refs)?;
     for api in ENV_IMPORTS {
         ensure!(
             refs.contains(api),
@@ -1159,6 +1193,7 @@ pub(super) fn verify(
         .chain(&ids[super::client_signers::CALLBACKS])
         .chain([&ids[walk::CALLBACK_SLOT]])
         .chain(&ids[INIT_CALLBACKS])
+        .chain(&ids[inet::CALLBACKS])
         .map(|id| format!("boom_m{id}"))
         .collect();
     let actual: BTreeSet<_> = refs

@@ -133,6 +133,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
             || super::client_process::ENV_IMPORTS.contains(&name.as_str())
             || super::client_process::ZONE_IMPORTS.contains(&name.as_str())
+            || super::client_inet::IMPORTS.contains(&name.as_str())
             || super::client_jimage::IMPORTS.contains(&name.as_str())
             || super::client_files::IMPORTS.contains(&name.as_str())
             || super::client_perf::IMPORTS.contains(&name.as_str())
@@ -352,6 +353,8 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
         "boom_client_jimage_close",
         "boom_client_memory_open",
         "boom_client_memory_close",
+        "boom_builtin_net_platform_close",
+        "boom_builtin_net_pool",
         "boom_random_access_file_io_drain",
         "boom_heap_create",
         "boom_heap_ptr",
@@ -484,7 +487,7 @@ fn link(
         input_path(&mut rsp, path, digest)?;
     }
     input_path(&mut rsp, &runtime.lib, &runtime.lib_digest)?;
-    rsp.push_str("kernel32.lib\nadvapi32.lib\nsynchronization.lib\n");
+    rsp.push_str("kernel32.lib\nadvapi32.lib\nws2_32.lib\nsynchronization.lib\n");
     fs::write(
         dir.join("objects.rsp"),
         "\u{feff}"
@@ -593,7 +596,7 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
     let label = match state {
         0 if words == [0; 16] && !matches!(stage, 1..=5 | 16 | 19..=21) => "unopened",
         1 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 1 | 4 | 5) => "open",
-        2 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=9) => {
+        2 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=13) => {
             ensure!(
                 [entered, exits, exited, joined]
                     .iter()
@@ -726,8 +729,19 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         11 => Some("file_and_module_image_shutdown"),
         12 => Some("file_and_native_memory_shutdown"),
         13 => Some("file_memory_and_module_image_shutdown"),
+        16 => Some("network_shutdown"),
+        23 => Some("network_and_module_image_shutdown"),
+        24 => Some("network_and_native_memory_shutdown"),
+        25 => Some("network_memory_and_module_image_shutdown"),
+        26 => Some("network_and_file_shutdown"),
+        27 => Some("network_file_and_module_image_shutdown"),
+        28 => Some("network_file_and_native_memory_shutdown"),
+        29 => Some("network_file_memory_and_module_image_shutdown"),
         _ => anyhow::bail!("Invalid cleanup status"),
     };
+    // The network close follows the existing resource cleanup. Its failure
+    // bit cannot mask worker, file, memory or module shutdown failures.
+    let owners = cleanup & !16;
     let started = match stage {
         1..=5 | 16 | 19..=21 => 3,
         15 => 1,
@@ -735,7 +749,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     };
     ensure!(
         lifecycle & 3 == started
-            && match cleanup {
+            && match owners {
                 0 | 7 => matches!(lifecycle, 0 | 9 | 15),
                 8 | 9 => !matches!(stage, 0 | 17) && matches!(lifecycle, 0 | 9 | 15),
                 10..=13 => matches!(stage, 1..=16 | 19..=21) && matches!(lifecycle, 0 | 9 | 15),
@@ -790,7 +804,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         rc != 91 || frames.is_empty(),
         "Unexpected frames after class initialization"
     );
-    let workers = decode_workers(std::array::from_fn(|_| d.next().unwrap()), stage, cleanup)?;
+    let workers = decode_workers(std::array::from_fn(|_| d.next().unwrap()), stage, owners)?;
     let [known, id]: [u32; 2] = std::array::from_fn(|_| d.next().unwrap());
     let exception_type = match (known, id) {
         (0, 0) => None,
@@ -1347,6 +1361,7 @@ mod tests {
             "call boom_threads_destroy",
             "call boom_client_memory_close",
             "lea rcx,frames\n call boom_client_jimage_close",
+            "lea rcx,boom_builtin_net_pool\n call boom_builtin_net_platform_close",
             "call WriteFile",
             "boom_m19 PROC\n mov r10d,1\n jmp boom_unresolved",
         ] {
@@ -1380,6 +1395,32 @@ mod tests {
         data[40] = 0;
         data[12] = 89;
         assert!(decode(&data, 89, &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn network_cleanup_retains_previous_owner_failures() -> Result<()> {
+        let mut data = [0u8; REPORT_BYTES];
+        for (dst, value) in data.chunks_exact_mut(4).zip([0x4D4F4F42u32, 5, 6, 88]) {
+            dst.copy_from_slice(&value.to_le_bytes());
+        }
+        for code in [16, 23, 24, 25, 26, 27, 28, 29] {
+            data[44] = code;
+            assert!(
+                decode(&data, 88, &[])?
+                    .cleanup_error
+                    .unwrap()
+                    .starts_with("network")
+            );
+        }
+        for invalid in [17, 18, 19, 20, 21, 22, 30, 31] {
+            data[44] = invalid;
+            assert!(decode(&data, 88, &[]).is_err());
+        }
+        let clean = [2, 2, 2, 0, 2, 2, 2, 1, 1, 0, 2, 2, 0, 0, 0, 0];
+        for code in 10..=13 {
+            assert_eq!(decode_workers(clean, 21, code)?.state, "closed");
+        }
         Ok(())
     }
 

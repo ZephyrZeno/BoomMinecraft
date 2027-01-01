@@ -47,6 +47,7 @@ mod client_graph;
 mod client_handles;
 mod client_hidden;
 pub(crate) mod client_image;
+mod client_inet;
 mod client_injected;
 mod client_interfaces;
 mod client_intrinsics;
