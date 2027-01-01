@@ -177,6 +177,7 @@ pub(crate) struct Retry {
 
 struct Staged {
     work: tempfile::TempDir,
+    compiled: client_metadata::Compiled,
     pointer: PathBuf,
     receipt: Vec<u8>,
 }
@@ -453,7 +454,7 @@ pub(crate) fn prepare(
         // The retry may extend only the hidden-class suffix. Pin everything
         // else separately, including the compiler, assembler and IR index.
         let base = files::digest_bytes(&serde_json::to_vec(&(
-            "client-entry-graph-v56",
+            "client-entry-graph-v57",
             super::client_jimage::modules(&input.java)?,
             &root,
             entry,
@@ -577,8 +578,20 @@ pub(crate) fn prepare(
     )?;
     let natives = client_natives::build(&session, &code, &key)?;
     client_natives::verify(&store, &code, &key, &natives, &mut link)?;
+    let mut assembly = client_metadata::AssemblyPass::new(
+        &code,
+        &base_key,
+        retry.staged.as_ref().map(|s| &s.compiled),
+    );
     let (metadata, calls) = client_metadata::build(
-        &session, &store, input, &code, &key, &mut link, sites, &lookup,
+        &session,
+        &store,
+        input,
+        &mut assembly,
+        &key,
+        &mut link,
+        sites,
+        &lookup,
     )?;
     fs::write(code.join("forms.inc"), forms.kernel(&sources)?)?;
     drop(link);
@@ -623,8 +636,10 @@ pub(crate) fn prepare(
         .1,
         "Client inputs changed during translation"
     );
+    let compiled = assembly.finish();
     retry.replace(Some(Staged {
         work,
+        compiled,
         pointer: path,
         receipt: serde_json::to_vec_pretty(&receipt)?,
     }))?;
@@ -649,6 +664,7 @@ mod tests {
             .to_vec();
         Ok(Staged {
             work,
+            compiled: Default::default(),
             pointer: cache.join(format!("{key}.json")),
             receipt,
         })

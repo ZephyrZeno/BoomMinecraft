@@ -7,7 +7,7 @@ use super::{
     batch_types::{Binding, VirtualCall},
     client_graph::{self, EntryTargets, LinkInputs},
     client_lambdas,
-    client_metadata::{Group, assemble},
+    client_metadata::{AssemblyPass, Group},
     client_records, client_switch,
     original_replay::ReplaySession,
     translation_ir::Class,
@@ -188,10 +188,11 @@ impl Calls {
         mut self,
         session: &ReplaySession<'_>,
         shape: &StringShape,
-        dir: &Path,
+        assembly: &mut AssemblyPass<'_>,
         key: &str,
         link: &mut LinkInputs,
     ) -> Result<FileDigest> {
+        let dir = assembly.root;
         ensure!(self.concat.is_empty(), "Missing client concat sources");
         let catalog = session.catalog();
         let universe = session.universe();
@@ -205,7 +206,7 @@ impl Calls {
             dir,
             false,
         )?;
-        let clones = assemble(&dir.join("array-clone"), a.index.digest, a.units)?;
+        let clones = assembly.assemble(&dir.join("array-clone"), a.index.digest, a.units)?;
         let (c, rejected) = batch_concat::generate(
             catalog,
             shape,
@@ -214,7 +215,7 @@ impl Calls {
             false,
         )?;
         requests.reject_concat(rejected)?;
-        let concat = assemble(&dir.join("string-concat"), c.index.digest, c.units)?;
+        let concat = assembly.assemble(&dir.join("string-concat"), c.index.digest, c.units)?;
         let d = batch_dispatch::generate(
             catalog,
             universe,
@@ -226,13 +227,13 @@ impl Calls {
         )?;
         let mut report = Manifest {
             key: key.to_owned(),
-            dispatch: assemble(&dir.join("dispatch"), d.index.digest, d.units)?,
+            dispatch: assembly.assemble(&dir.join("dispatch"), d.index.digest, d.units)?,
             clones,
             concat,
-            poly: self.poly.build(session, dir, link, &d.linker_tables)?,
-            records: self.records.build(session, shape, dir, link)?,
-            switches: self.switches.build(session.catalog(), dir, link)?,
-            lambdas: self.lambdas.build(session, dir, link)?,
+            poly: self.poly.build(session, assembly, link, &d.linker_tables)?,
+            records: self.records.build(session, shape, assembly, link)?,
+            switches: self.switches.build(session.catalog(), assembly, link)?,
+            lambdas: self.lambdas.build(session, assembly, link)?,
             unresolved: Names::new(),
             linked: false,
             game_executed: false,

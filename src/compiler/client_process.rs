@@ -9,7 +9,7 @@ use super::{
     batch_frames::FrameMethod,
     batch_literals, batch_metadata, client_calls, client_domains, client_graph,
     client_inet as inet,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_resolver as resolver, client_stack_elements as elements, client_stack_walk as walk,
     inet_address,
     original_replay::ReplaySession,
@@ -23,7 +23,6 @@ use std::{
     fmt::Write as _,
     fs,
     io::Cursor,
-    path::Path,
 };
 use zip::ZipArchive;
 
@@ -1007,7 +1006,7 @@ pub(super) const UNITS: usize = 6;
 
 pub(super) fn build(
     s: &ReplaySession<'_>,
-    root: &Path,
+    assembly: &mut AssemblyPass<'_>,
     types: &batch_metadata::Summary,
     strings: &batch_literals::Summary,
     frames: &[FrameMethod],
@@ -1016,6 +1015,7 @@ pub(super) fn build(
     lambdas: &[(usize, usize)],
     hosts: &client_domains::LambdaHosts,
 ) -> Result<Group> {
+    let root = assembly.root;
     let ids = &lookup.callbacks;
     for (id, &(owner, name, descriptor, access)) in ids.iter().zip(&CALLBACKS) {
         let i = frames
@@ -1152,7 +1152,7 @@ pub(super) fn build(
         write_unit(&symbols, &dir.join("0005.asm"), 5, &source_rows, false)?,
     ];
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &records)?;
-    client_metadata::assemble(&dir, index, units)
+    assembly.assemble(&dir, index, units)
 }
 
 pub(super) fn verify(

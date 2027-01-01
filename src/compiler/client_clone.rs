@@ -7,7 +7,7 @@ use super::{
     batch_frames,
     client_bootstrap::native_declaration,
     client_graph::{self, LinkInputs},
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_process::java,
     client_reflection::{Spec, member},
 };
@@ -15,7 +15,6 @@ use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
 };
 
 pub(super) const GROUP: &str = "object-clone";
@@ -35,7 +34,8 @@ pub(super) fn declaration(c: &Catalog) -> Result<Method> {
     native_declaration(c, 0x21, SPEC)
 }
 
-pub(super) fn build(c: &Catalog, root: &Path) -> Result<Group> {
+pub(super) fn build(c: &Catalog, assembly: &mut AssemblyPass<'_>) -> Result<Group> {
+    let root = assembly.root;
     let m = declaration(c)?;
     let cloneable = java(c, CLONEABLE)?;
     let throwable = java(c, THROWABLE)?;
@@ -63,7 +63,7 @@ pub(super) fn build(c: &Catalog, root: &Path) -> Result<Group> {
     let mut data = serde_json::to_vec(&m)?;
     data.push(b'\n');
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &data)?;
-    client_metadata::assemble(&dir, index, vec![unit])
+    assembly.assemble(&dir, index, vec![unit])
 }
 
 pub(super) fn verify(

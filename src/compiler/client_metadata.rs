@@ -89,7 +89,7 @@ impl Needs {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Unit {
     assembly: FileDigest,
@@ -185,17 +185,125 @@ pub(super) struct Manifest {
 
 // One layout for both generation and cache verification. Paths come from the
 // compiler, never from JSON. The executable's hash is part of the entry key.
-pub(super) fn assemble(
-    dir: &Path,
-    index: FileDigest,
-    sources: impl AsRef<[AssemblyUnit]>,
-) -> Result<Group> {
-    assemble_with_jobs(
-        dir,
-        index,
-        sources.as_ref(),
-        crate::parallel::recommended_jobs(),
-    )
+// Only a successful pass of this launch may supply these digests. They
+// are not deserialized from a disk cache. The staging directory is owned
+// by client_entry::Retry until the successor has passed inspection.
+#[derive(Default)]
+pub(super) struct Compiled {
+    base: String,
+    root: std::path::PathBuf,
+    groups: BTreeMap<String, Vec<Unit>>,
+}
+
+pub(super) struct AssemblyPass<'a> {
+    pub(super) root: &'a Path,
+    prior: Option<&'a Compiled>,
+    next: Compiled,
+    reused: usize,
+}
+
+impl<'a> AssemblyPass<'a> {
+    pub(super) fn new(root: &'a Path, base: &str, prior: Option<&'a Compiled>) -> Self {
+        let prior = prior.filter(|p| {
+            !base.is_empty()
+                && p.base == base
+                && p.root != root
+                && p.root.parent().and_then(Path::parent) == root.parent().and_then(Path::parent)
+        });
+        Self {
+            root,
+            prior,
+            next: Compiled {
+                root: root.to_owned(),
+                base: base.to_owned(),
+                groups: BTreeMap::new(),
+            },
+            reused: 0,
+        }
+    }
+
+    pub(super) fn finish(self) -> Compiled {
+        if self.prior.is_some() {
+            let total = self.next.groups.values().map(Vec::len).sum::<usize>();
+            eprintln!(
+                "BoomAOT: reused {} of {total} metadata and call units on retry",
+                self.reused
+            );
+        }
+        self.next
+    }
+
+    pub(super) fn assemble(
+        &mut self,
+        dir: &Path,
+        index: FileDigest,
+        sources: impl AsRef<[AssemblyUnit]>,
+    ) -> Result<Group> {
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("Missing metadata group")?;
+        ensure!(
+            dir.parent() == Some(self.root) && !self.next.groups.contains_key(name),
+            "Unexpected or duplicate metadata group {name}"
+        );
+        let previous = self.prior.and_then(|p| {
+            p.groups
+                .get(name)
+                .map(|units| (p.root.join(name), units.as_slice()))
+        });
+        let (group, count) = assemble_with_jobs(
+            dir,
+            index,
+            sources.as_ref(),
+            crate::parallel::recommended_jobs(),
+            previous,
+        )?;
+        self.reused += count;
+        self.next
+            .groups
+            .insert(name.to_owned(), group.units.clone());
+        Ok(group)
+    }
+}
+
+// Source generation runs on every pass. Reuse exactly one position in
+// the same group, never a stale index, layout, import list or linked image.
+fn reuse_unit(dir: &Path, asm: &Path, source: &AssemblyUnit, previous: &Unit) -> Result<bool> {
+    if previous.assembly != source.assembly.digest {
+        return Ok(false);
+    }
+    let fresh = client_graph::checked(asm, &previous.assembly)?;
+    if !assembly_cache::self_contained(&fresh) {
+        return Ok(false);
+    }
+    let name = format!("{:04}.asm", source.id);
+    let old = dir.join(&name);
+    let original = if let Some(archive) = &previous.source_archive {
+        client_graph::read_archive(
+            &old.with_extension("asm.zip"),
+            archive,
+            &name,
+            &previous.assembly,
+        )?
+    } else {
+        client_graph::checked(&old, &previous.assembly)?
+    };
+    ensure!(original == fresh, "Metadata changed since previous pass");
+    client_graph::restore_checked(
+        &old.with_extension("obj"),
+        &asm.with_extension("obj"),
+        &previous.object,
+    )?;
+    if let Some(archive) = &previous.source_archive {
+        client_graph::restore_checked(
+            &old.with_extension("asm.zip"),
+            &asm.with_extension("asm.zip"),
+            archive,
+        )?;
+        fs::remove_file(asm)?;
+    }
+    Ok(true)
 }
 
 fn assemble_with_jobs(
@@ -203,7 +311,8 @@ fn assemble_with_jobs(
     index: FileDigest,
     sources: &[AssemblyUnit],
     jobs: usize,
-) -> Result<Group> {
+    previous: Option<(std::path::PathBuf, &[Unit])>,
+) -> Result<(Group, usize)> {
     // Validate the entire numbering before giving workers their own paths.
     for (id, source) in sources.iter().enumerate() {
         ensure!(
@@ -215,11 +324,17 @@ fn assemble_with_jobs(
     if let Some(s) = &shared {
         s.share(&dir.join("index.zip"));
     }
-    let compile = |_: usize, source: &AssemblyUnit| -> Result<Unit> {
+    let compile = |_: usize, source: &AssemblyUnit| -> Result<(Unit, bool)> {
         let id = source.id;
         let asm = dir.join(format!("{id:04}.asm"));
         let obj = asm.with_extension("obj");
         let log = asm.with_extension("log");
+        if let Some((old, units)) = &previous
+            && let Some(unit) = units.get(id)
+            && reuse_unit(old, &asm, source, unit)?
+        {
+            return Ok((unit.clone(), true));
+        }
         let result = assembly_cache::assemble(&asm, &obj, &log, None)?;
         if !result.success {
             let detail = fs::read_to_string(log).unwrap_or_default();
@@ -253,11 +368,14 @@ fn assemble_with_jobs(
         if let Some(s) = &shared {
             s.share(&obj);
         }
-        Ok(Unit {
-            source_archive,
-            assembly: source.assembly.digest.clone(),
-            object: files::digest(&obj)?,
-        })
+        Ok((
+            Unit {
+                source_archive,
+                assembly: source.assembly.digest.clone(),
+                object: files::digest(&obj)?,
+            },
+            false,
+        ))
     };
     // Bound simultaneous ml64 processes and source/archive verification.
     // Only complete, ordered batches can enter the group's manifest.
@@ -272,7 +390,9 @@ fn assemble_with_jobs(
             }
         }
     }
-    Ok(Group { index, units })
+    let reused = units.iter().filter(|(_, hit)| *hit).count();
+    let units = units.into_iter().map(|(unit, _)| unit).collect();
+    Ok((Group { index, units }, reused))
 }
 
 impl Group {
@@ -509,12 +629,13 @@ pub(super) fn build(
     session: &ReplaySession<'_>,
     store: &Store,
     inputs: &crate::lock::InputLock,
-    dir: &Path,
+    assembly: &mut AssemblyPass<'_>,
     key: &str,
     link: &mut LinkInputs,
     mut sites: Sites,
     lookup: &super::client_lookup::Roots,
 ) -> Result<(FileDigest, FileDigest)> {
+    let dir = assembly.root;
     let imports = link.unresolved();
     let mut needs = Needs::collect(&imports)?;
     client_bootstrap::Services::add_owners(session, &mut needs.classes)?;
@@ -748,13 +869,13 @@ pub(super) fn build(
     )?;
     // Later builders need the indices and layouts, not the expanded MASM
     // files. Finish each large group before emitting the next one.
-    let type_group = assemble(
+    let type_group = assembly.assemble(
         &dir.join("runtime-metadata"),
         types.index.digest.clone(),
         &types.units,
     )?;
     let strings = batch_literals::generate(catalog, layouts, universe, literals, dir, false)?;
-    let string_group = assemble(
+    let string_group = assembly.assemble(
         &dir.join("string-literals"),
         strings.index.digest.clone(),
         &strings.units,
@@ -784,7 +905,7 @@ pub(super) fn build(
         .iter()
         .any(|s| s.vm_post_initializer == Some("unsafe_constants"));
     let classes = batch_class_state::generate_selected(catalog, states, dir, false)?;
-    let class_group = assemble(
+    let class_group = assembly.assemble(
         &dir.join("class-state"),
         classes.index.digest.clone(),
         &classes.units,
@@ -801,7 +922,7 @@ pub(super) fn build(
     .0;
     let phase2 = super::client_phase2::build(
         session,
-        dir,
+        assembly,
         &mirrors,
         &modules,
         &phase2,
@@ -809,7 +930,7 @@ pub(super) fn build(
         &inputs.java,
         &unsafe_fields,
     )?;
-    let mirrors = assemble(
+    let mirrors = assembly.assemble(
         &dir.join("class-literals"),
         mirrors.index.digest,
         mirrors.units,
@@ -821,7 +942,11 @@ pub(super) fn build(
                 owner: b.class_id,
                 constants: b.constants_class_id,
                 initializer: b.constants_initializer,
-                objects: assemble(&dir.join("unsafe-bootstrap"), b.index.digest, b.units)?,
+                objects: assembly.assemble(
+                    &dir.join("unsafe-bootstrap"),
+                    b.index.digest,
+                    b.units,
+                )?,
             }),
             ids,
         )
@@ -832,10 +957,21 @@ pub(super) fn build(
         strings.compact_strings,
         "Reflection requires the compact string layout"
     );
-    let handles =
-        super::client_handles::build(session, dir, &types, &reflection.sensitive, &handle_methods)?;
-    let reflection =
-        reflection.build(session, dir, &types, &classes, link, &strings.source_layout)?;
+    let handles = super::client_handles::build(
+        session,
+        assembly,
+        &types,
+        &reflection.sensitive,
+        &handle_methods,
+    )?;
+    let reflection = reflection.build(
+        session,
+        assembly,
+        &types,
+        &classes,
+        link,
+        &strings.source_layout,
+    )?;
     let omitted: Ids = types.omitted_classes.iter().copied().collect();
     for method in &mut methods {
         if omitted.contains(&method.class_id) {
@@ -845,7 +981,7 @@ pub(super) fn build(
     let domains = super::client_lambdas::bootstrap_domains(session, &lambdas, link)?;
     let process = super::client_process::build(
         session,
-        dir,
+        assembly,
         &types,
         &strings,
         &methods,
@@ -856,7 +992,7 @@ pub(super) fn build(
     )?;
     let workers = super::client_workers::build(
         catalog,
-        dir,
+        assembly,
         &types,
         &sites.calls,
         &lookup.callbacks,
@@ -865,7 +1001,7 @@ pub(super) fn build(
     let services = client_bootstrap::Services::build(
         session,
         inputs,
-        dir,
+        assembly,
         &types,
         &classes,
         &strings,
@@ -908,7 +1044,7 @@ pub(super) fn build(
         &numeric::shared_numeric_module(),
         false,
     )?;
-    let frames = assemble(&frame_dir, index, vec![pool, caller_unit, kernel])?;
+    let frames = assembly.assemble(&frame_dir, index, vec![pool, caller_unit, kernel])?;
     let mut report = Manifest {
         key: key.to_string(),
         types: type_group,
@@ -928,7 +1064,9 @@ pub(super) fn build(
     report.unresolved = report
         .inspect(dir, link, &natives, &unsafe_ids, store, lookup)?
         .0;
-    let calls = sites.calls.build(session, &string_layout, dir, key, link)?;
+    let calls = sites
+        .calls
+        .build(session, &string_layout, assembly, key, link)?;
     session.verify_graph_inputs()?;
     let path = dir.join("metadata.json");
     files::write_atomic(&path, &serde_json::to_vec(&report)?)?;
@@ -963,7 +1101,7 @@ mod tests {
             let sources = sample_units(dir)?;
             fs::write(dir.join("index"), b"table")?;
             let index = files::digest_bytes(b"table");
-            let group = assemble_with_jobs(dir, index, &sources, jobs)?;
+            let (group, _) = assemble_with_jobs(dir, index, &sources, jobs, None)?;
             assert_eq!(group.unit_count(), sources.len());
             for (id, (input, unit)) in sources.iter().zip(&group.units).enumerate() {
                 assert_eq!(unit.assembly, input.assembly.digest);
@@ -994,11 +1132,11 @@ mod tests {
         let mut sources = sample_units(dir)?;
         let index = files::digest_bytes(b"table");
         sources.swap(2, 3);
-        assert!(assemble_with_jobs(dir, index.clone(), &sources, 3).is_err());
+        assert!(assemble_with_jobs(dir, index.clone(), &sources, 3, None).is_err());
         assert!(!dir.join("0000.obj").exists());
         sources.swap(2, 3);
         sources[1].assembly.digest = files::digest_bytes(b"wrong");
-        let failure = assemble_with_jobs(dir, index, &sources, 64);
+        let failure = assemble_with_jobs(dir, index, &sources, 64, None);
         assert!(
             failure
                 .err()
@@ -1008,6 +1146,120 @@ mod tests {
         );
         assert!(dir.join("0001.asm").exists());
         assert!(!dir.join("0003.obj").exists());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn pass_sources(root: &Path, name: &str) -> Result<Vec<AssemblyUnit>> {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("index"), b"table")?;
+        sample_units(&dir)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_retry_reuses_only_identical_inputs_and_rechecks_the_group() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let previous = tempfile::tempdir_in(tmp.path())?;
+        let a = previous.path().join("code");
+        let b = tmp.path().join("second/code");
+        let index = files::digest_bytes(b"table");
+        let mut first = AssemblyPass::new(&a, "same-base", None);
+        let group = first.assemble(
+            &a.join("tables"),
+            index.clone(),
+            pass_sources(&a, "tables")?,
+        )?;
+        let baseline = group.objects(&a.join("tables"), "index", &mut LinkInputs::default())?;
+        assert_eq!(first.reused, 0);
+        let old = first.finish();
+        let mut next = AssemblyPass::new(&b, "same-base", Some(&old));
+        let mut units = pass_sources(&b, "tables")?;
+        let path = b.join("tables/0002.asm");
+        let text = fs::read_to_string(&path)?.replace("boom_import_2", "boom_import_5");
+        fs::write(&path, &text)?;
+        units[2].assembly.digest = files::digest_bytes(text.as_bytes());
+        let result = next.assemble(&b.join("tables"), index.clone(), &units)?;
+        assert_eq!(next.reused, 3);
+        for i in [0, 1, 3] {
+            assert_eq!(result.units[i].object, group.units[i].object);
+            assert_eq!(
+                result.units[i].source_archive,
+                group.units[i].source_archive
+            );
+        }
+        assert!(result.units[1].source_archive.is_some());
+        assert!(!b.join("tables/0001.asm").exists());
+        assert!(next.assemble(&b.join("tables"), index, &units).is_err());
+        // Retry releases the preceding generation before the next link.
+        previous.close()?;
+        let seen = result.objects(&b.join("tables"), "index", &mut LinkInputs::default())?;
+        assert_eq!(seen.1, baseline.1);
+        assert!(baseline.2.contains("boom_import_2"));
+        assert!(seen.2.contains("boom_import_5") && !seen.2.contains("boom_import_2"));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_retry_rejects_corrupt_sources_archives_and_objects() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let a = tmp.path().join("first/code");
+        let mut first = AssemblyPass::new(&a, "same-base", None);
+        first.assemble(
+            &a.join("tables"),
+            files::digest_bytes(b"table"),
+            pass_sources(&a, "tables")?,
+        )?;
+        let old = first.finish();
+        for label in ["0000.asm", "0001.asm.zip", "0002.obj", "fresh", "occupied"] {
+            let b = tmp.path().join(label).join("code");
+            let mut next = AssemblyPass::new(&b, "same-base", Some(&old));
+            let units = pass_sources(&b, "tables")?;
+            let bad = match label {
+                "fresh" => b.join("tables/0000.asm"),
+                "occupied" => b.join("tables/0001.obj"),
+                _ => a.join("tables").join(label),
+            };
+            let original = fs::read(&bad).ok();
+            fs::write(&bad, b"changed")?;
+            assert!(
+                next.assemble(&b.join("tables"), files::digest_bytes(b"table"), &units)
+                    .is_err(),
+                "{label}"
+            );
+            assert_eq!(fs::read(&bad)?, b"changed");
+            assert!(next.next.groups.is_empty());
+            if let Some(bytes) = original {
+                fs::write(&bad, bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_retry_is_scoped_to_one_launch_and_ignores_volatile_input() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = temp.path().join("one/code");
+        let b = temp.path().join("two/code");
+        let c = temp.path().join("elsewhere/three/code");
+        let old = AssemblyPass::new(&a, "base", None).finish();
+        assert!(AssemblyPass::new(&a, "base", Some(&old)).prior.is_none());
+        assert!(AssemblyPass::new(&b, "changed", Some(&old)).prior.is_none());
+        assert!(AssemblyPass::new(&c, "base", Some(&old)).prior.is_none());
+        assert!(AssemblyPass::new(&b, "base", None).prior.is_none());
+        assert!(AssemblyPass::new(&b, "base", Some(&old)).prior.is_some());
+        fs::create_dir_all(b.join("table"))?;
+        let path = b.join("table/0000.asm");
+        let unit = write_unit(&Symbols::new()?, &path, 0, "INCLUDE other.inc\n", false)?;
+        let record = Unit {
+            assembly: unit.assembly.digest.clone(),
+            source_archive: None,
+            object: files::digest_bytes(b"not reused"),
+        };
+        assert!(!reuse_unit(&a.join("table"), &path, &unit, &record)?);
+        assert!(!path.with_extension("obj").exists());
         Ok(())
     }
 

@@ -4,7 +4,7 @@ use super::{
     batch_class_bootstrap::{Method, native_adapter},
     batch_compile::{Symbols, write_unit},
     client_graph,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     file_descriptors, hierarchy,
     original_replay::ReplaySession,
 };
@@ -13,7 +13,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    path::Path,
 };
 
 pub(super) const GROUP: &str = "file-bootstrap";
@@ -98,7 +97,8 @@ fn tables(
     Ok(s)
 }
 
-pub(super) fn build(session: &ReplaySession<'_>, root: &Path) -> Result<Group> {
+pub(super) fn build(session: &ReplaySession<'_>, assembly: &mut AssemblyPass<'_>) -> Result<Group> {
+    let root = assembly.root;
     let catalog = session.catalog();
     let layout = |name: &str| -> Result<&hierarchy::Layout> {
         let id = catalog.lookup("bootstrap", name)?;
@@ -167,7 +167,7 @@ pub(super) fn build(session: &ReplaySession<'_>, root: &Path) -> Result<Group> {
     fs::create_dir(&dir)?;
     let unit = write_unit(&Symbols::new()?, &dir.join("0000.asm"), 0, &body, false)?;
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &methods)?;
-    client_metadata::assemble(&dir, index, vec![unit])
+    assembly.assemble(&dir, index, vec![unit])
 }
 
 pub(super) fn verify_symbols(

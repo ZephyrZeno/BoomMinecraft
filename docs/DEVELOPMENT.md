@@ -723,6 +723,20 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 打包版已编译 57 份动态定义。下一次 `ClassLoader.defineClass1` 请求来自 `java.lang.annotation.Documented`，第 58 份定义已保存，等待下次编译。加载汇编运行时后，未解析符号从 2,213 降至 2,210，其中 122 个方法需要 Vulkan 适配。普通无账号入口仍在 `Main.main` 偏移 33 处因缺少 `accessToken` 停止。隔离检查没有进入主菜单或创建世界。
 
+### Log4j 访问器与重试编译
+
+计时器的隔离检查先后触发了 `Documented`、`Target` 和 `PluginVisitorStrategy` 的代理类生成。三份定义都已重新编译并完成初始化，共增加 23 个方法。此时动态定义共 60 份。两次跟踪均在查询 `PluginBuilderAttributeVisitor` 的初始化状态时返回错误 20。最后记录的 Java 方法 `slotCount` 已经返回，缺失的是访问器的类状态。
+
+[插件扫描器](../src/compiler/client_log4j.rs)从锁定的 Log4j Core JAR 读取注解类型上的 `@PluginVisitorStrategy`，按类字面量找出实现。扫描器核对声明、类加载器、来源摘要、直接父类和公开无参构造方法。编译器在配置工厂和转换器的依赖处理完后，加入访问器的类状态与构造方法。实际选择和实例化仍由原版 Log4j 执行。
+
+同一启动进程因新增动态定义重试时，[元数据编译器](../src/compiler/client_metadata.rs)按组和序号检查上一轮已验证的目标文件。每轮仍重新生成汇编源码。仅当基础输入相同、源码不依赖外部文件、原文逐字节一致且文件摘要匹配时，才能省去该单元的汇编。测试覆盖了导入变化、损坏的归档与目标文件、预先占用的输出路径和旧目录释放后的读取。
+
+打包版从锁定的注解中找到 7 个访问器。7 个公开无参构造方法和父类 `AbstractPluginVisitor` 的构造方法都已生成汇编。前一版的 1,644 个依赖包在本机均以硬链接共享，另有两个新增包。此次没有触发新的动态定义重试，因此没有整轮重试耗时数据。
+
+两次隔离跟踪均执行了 `PluginBuilderAttributeVisitor` 的初始化、构造方法和父类构造方法。随后 `MethodHandleAccessorFactory.newFieldAccessor` 在偏移 63 处进入成员初始化。汇编入口目前可接收 `Method` 和 `Constructor`，遇到 `java.lang.reflect.Field` 时返回错误 20。计时器检查的 3 条工作线程均已退出并回收。
+
+逐项核对原版客户端 JAR 的声明、字节码摘要和生成记录，71,190 个带字节码的方法中有 68,224 个生成了汇编，覆盖 3,137,653 / 3,186,167 字节。加载运行时后仍有 2,210 个符号待解析。无账号 `Main` 仍因缺少 `accessToken` 停在偏移 33。启动器自检、559 项单元测试和 13 项原生集成测试通过，尚未进入主菜单或创建世界。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

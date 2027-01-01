@@ -423,6 +423,35 @@ fn class_name(constants: &[Constant], index: u16) -> Result<String> {
 }
 
 impl ClassFile {
+    /// Read a single, explicit class-valued element of a class annotation.
+    /// Other annotations are traversed structurally, including nested values.
+    pub(super) fn annotation_class(&self, descriptor: &str) -> Result<Option<String>> {
+        let Some(bytes) = self.attributes.annotations.as_deref() else {
+            return Ok(None);
+        };
+        let mut r = Reader::new(bytes);
+        let mut found = None;
+        for _ in 0..r.u16()? {
+            let start = r.position;
+            if annotation(&self.constants, &mut r, 0)? != descriptor {
+                continue;
+            }
+            let mut body = Reader::new(&bytes[start..r.position]);
+            body.u16()?;
+            ensure!(
+                found.is_none()
+                    && body.u16()? == 1
+                    && text(&self.constants, body.u16()?)? == "value"
+                    && body.u8()? == b'c',
+                "Expected a single class value in {descriptor}"
+            );
+            found = Some(text(&self.constants, body.u16()?)?);
+            body.finish()?;
+        }
+        r.finish()?;
+        Ok(found)
+    }
+
     /// Give only self Class constants a private nominal identity. The captured
     /// pool bytes, String literals, descriptors, and original Code stay intact.
     pub(super) fn rebind_hidden_self(&mut self, alias: &str) -> Result<()> {
@@ -1354,35 +1383,68 @@ fn modified_utf16(bytes: &[u8]) -> Result<Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn class(attrs: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 11];
+        for s in [
+            b"C".as_slice(),
+            b"java/lang/Object",
+            b"RuntimeVisibleAnnotations",
+            b"RuntimeVisibleTypeAnnotations",
+            b"Signature",
+            b"T\xed\xa0\x80;",
+            b"Lp/Marker;",
+            b"PermittedSubclasses",
+        ] {
+            b.push(1);
+            b.extend((s.len() as u16).to_be_bytes());
+            b.extend(s);
+        }
+        b.extend([7, 0, 1, 7, 0, 2]);
+        for n in [0x21u16, 9, 10, 0, 0, 0, attrs.len() as u16] {
+            b.extend(n.to_be_bytes());
+        }
+        for (kind, data) in attrs {
+            b.extend(kind.to_be_bytes());
+            b.extend((data.len() as u32).to_be_bytes());
+            b.extend(*data);
+        }
+        b
+    }
+
+    #[test]
+    fn class_valued_annotations_are_explicit_top_level_elements() -> Result<()> {
+        let mut file = ClassFile::parse(&class(&[]))?;
+        let d = "Lp/Strategy;";
+        assert_eq!(file.annotation_class(d)?, None);
+        file.constants = vec![
+            Constant::Other,
+            Constant::Utf8(d.as_bytes().to_vec()),
+            Constant::Utf8(b"value".to_vec()),
+            Constant::Utf8(b"Lp/Visitor;".to_vec()),
+            Constant::Utf8(b"Lp/Outer;".to_vec()),
+        ];
+        let direct = [0, 1, 0, 1, 0, 2, b'c', 0, 3];
+        let nested = [0, 4, 0, 1, 0, 2, b'@'];
+        file.attributes.annotations = Some([&[0, 1][..], &nested, &direct].concat());
+        assert_eq!(file.annotation_class(d)?, None);
+        file.attributes.annotations = Some([&[0, 2][..], &nested, &direct, &direct].concat());
+        assert_eq!(file.annotation_class(d)?.as_deref(), Some("Lp/Visitor;"));
+        for invalid in [
+            [&[0, 2][..], &direct, &direct].concat(),
+            vec![0, 1, 0, 1, 0, 1, 0, 2, b's', 0, 3],
+            vec![0, 1, 0, 1, 0, 1, 0, 4, b'c', 0, 3],
+            vec![0, 1, 0, 1, 0, 0],
+            vec![0, 1, 0, 1, 0, 1, 0, 2, b'c', 0],
+            [&[0, 1][..], &direct, &[0]].concat(),
+        ] {
+            file.attributes.annotations = Some(invalid);
+            assert!(file.annotation_class(d).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn class_attributes_preserve_source_bytes_and_signature_units() -> Result<()> {
-        fn class(attrs: &[(u16, &[u8])]) -> Vec<u8> {
-            let mut b = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 65, 0, 11];
-            for s in [
-                b"C".as_slice(),
-                b"java/lang/Object",
-                b"RuntimeVisibleAnnotations",
-                b"RuntimeVisibleTypeAnnotations",
-                b"Signature",
-                b"T\xed\xa0\x80;",
-                b"Lp/Marker;",
-                b"PermittedSubclasses",
-            ] {
-                b.push(1);
-                b.extend((s.len() as u16).to_be_bytes());
-                b.extend(s);
-            }
-            b.extend([7, 0, 1, 7, 0, 2]);
-            for n in [0x21u16, 9, 10, 0, 0, 0, attrs.len() as u16] {
-                b.extend(n.to_be_bytes());
-            }
-            for (kind, data) in attrs {
-                b.extend(kind.to_be_bytes());
-                b.extend((data.len() as u32).to_be_bytes());
-                b.extend(*data);
-            }
-            b
-        }
         let candidates = [0, 2, 0, 10, 0, 9];
         let permitted = ClassFile::parse(&class(&[(8, &candidates)]))?.permitted_subclasses;
         assert_eq!(

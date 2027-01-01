@@ -481,6 +481,7 @@ impl Roots {
             .factories
             .iter()
             .chain(&plugins.configuration_methods)
+            .chain(&plugins.visitor_methods)
         {
             ensure!(
                 link.reflective.contains(owner)

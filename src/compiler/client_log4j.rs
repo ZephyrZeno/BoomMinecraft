@@ -12,6 +12,11 @@ use std::{
     io::Read,
 };
 
+const PLUGINS: &str = "org/apache/logging/log4j/core/config/plugins/";
+const STRATEGY: &str = "org/apache/logging/log4j/core/config/plugins/PluginVisitorStrategy";
+const VISITORS: &str = "org/apache/logging/log4j/core/config/plugins/visitors/";
+const VISITOR_BASE: &str =
+    "org/apache/logging/log4j/core/config/plugins/visitors/AbstractPluginVisitor";
 const CONFIGURATION_FACTORY: &str = "org/apache/logging/log4j/core/config/ConfigurationFactory";
 const TYPE_CONVERTER: &str = "org/apache/logging/log4j/core/config/plugins/convert/TypeConverter";
 const PATTERN_CONVERTER: &str = "org/apache/logging/log4j/core/pattern/PatternConverter";
@@ -33,6 +38,8 @@ pub(super) struct Registry {
     pub type_converters: BTreeMap<String, String>,
     pub file_converters: BTreeMap<String, String>,
     pub configuration_methods: BTreeMap<usize, BTreeSet<usize>>,
+    pub strategies: BTreeMap<String, String>,
+    pub visitor_methods: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 // Big-endian counts, DataInputStream UTF strings, two booleans. All
@@ -102,6 +109,84 @@ impl Registry {
         Ok(registry)
     }
 
+    // PluginVisitors.findVisitor obtains the implementation from a class
+    // literal on the annotation type. There is no constructor call at the
+    // lookup site and these classes are absent from Log4j2Plugins.dat.
+    pub fn visitor_strategies<R: Read + std::io::Seek>(
+        &mut self,
+        archive: &mut zip::ZipArchive<R>,
+    ) -> Result<()> {
+        let mut strategies = BTreeMap::new();
+        let mut declared = false;
+        let descriptor = format!("L{STRATEGY};");
+        for i in 0..archive.len() {
+            let member = archive.by_index_raw(i)?;
+            let path = member.name()?;
+            let Some(name) = path.strip_suffix(".class").filter(|s| {
+                s.strip_prefix(PLUGINS)
+                    .is_some_and(|leaf| !leaf.contains('/'))
+            }) else {
+                continue;
+            };
+            let name = name.to_owned();
+            drop(member);
+            let data = Self::class_bytes(archive.by_index(i)?, &name)?;
+            let class = super::classfile::ClassFile::parse(&data)?;
+            ensure!(class.name == name, "Wrong Log4j plugin declaration {name}");
+            if name == STRATEGY {
+                ensure!(
+                    !declared
+                        && matches!(class.methods.as_slice(), [m]
+                    if m.name == "value" && m.descriptor == "()Ljava/lang/Class;"
+                    && m.access == 0x401 && m.code.is_none()),
+                    "Invalid Log4j visitor strategy declaration"
+                );
+                declared = true;
+            } else if let Some(value) = class.annotation_class(&descriptor)? {
+                let target = Self::visitor_target(&value)?;
+                ensure!(
+                    strategies.insert(name.clone(), target).is_none(),
+                    "Duplicate Log4j visitor annotation {name}"
+                );
+            } else {
+                continue;
+            }
+            ensure!(
+                class.access == 0x2601
+                    && class.interface_names == ["java/lang/annotation/Annotation"],
+                "Expected a public Log4j annotation type for {name}"
+            );
+        }
+        ensure!(
+            declared && !strategies.is_empty(),
+            "Incomplete Log4j visitor declarations"
+        );
+        self.strategies = strategies;
+        Ok(())
+    }
+
+    fn visitor_target(value: &str) -> Result<String> {
+        let JavaType::Object(name) = JavaType::field(value)? else {
+            anyhow::bail!("Log4j visitor must be a class");
+        };
+        ensure!(
+            name.strip_prefix(VISITORS)
+                .is_some_and(|leaf| !leaf.contains('.') && super::client_services::binary(leaf)),
+            "Unexpected Log4j visitor type {name}"
+        );
+        Ok(name)
+    }
+
+    fn class_bytes<R: Read>(member: zip::read::ZipFile<'_, R>, name: &str) -> Result<Vec<u8>> {
+        const MAX: u64 = 1024 * 1024;
+        let mut data = Vec::new();
+        let size = member.size();
+        ensure!((1..=MAX).contains(&size), "Invalid Log4j plugin class size");
+        member.take(MAX + 1).read_to_end(&mut data)?;
+        ensure!(data.len() as u64 == size, "Truncated Log4j plugin {name}");
+        Ok(data)
+    }
+
     pub fn plugin_sources<R: Read + std::io::Seek>(
         &self,
         archive: &mut zip::ZipArchive<R>,
@@ -113,18 +198,16 @@ impl Registry {
             .chain(self.configuration_factories.values())
             .chain(self.type_converters.values())
             .chain(self.file_converters.values())
+            .chain(self.strategies.keys())
+            .chain(self.strategies.values())
+            .map(String::as_str)
+            .chain((!self.strategies.is_empty()).then_some(STRATEGY))
         {
             if sources.contains_key(name) {
                 continue;
             }
-            let mut data = Vec::new();
-            let member = archive.by_name(&format!("{name}.class"))?;
-            const MAX: u64 = 1024 * 1024;
-            let size = member.size();
-            ensure!((1..=MAX).contains(&size), "Invalid Log4j plugin class size");
-            member.take(MAX + 1).read_to_end(&mut data)?;
-            ensure!(data.len() as u64 == size, "Truncated Log4j plugin {name}");
-            sources.insert(name.clone(), crate::files::digest_bytes(&data).sha256);
+            let data = Self::class_bytes(archive.by_name(&format!("{name}.class"))?, name)?;
+            sources.insert(name.to_owned(), crate::files::digest_bytes(&data).sha256);
         }
         Ok(sources)
     }
@@ -132,16 +215,32 @@ impl Registry {
     // A plugin may have several aliases. Keep its declaration once and leave
     // selection, optional dependencies and activation to the original code.
     pub fn capture_plugin(&mut self, h: &Header, digest: &str) -> Result<()> {
+        ensure!(
+            Self::original(&h.name, &h.origin)
+                && h.origin.sha256 == digest
+                && h.diagnostic.is_none(),
+            "Invalid Log4j plugin source for {}",
+            h.name
+        );
+        if self.strategies.contains_key(&h.name)
+            || (h.name == STRATEGY && !self.strategies.is_empty())
+        {
+            ensure!(
+                h.access == 0x2601 && h.interfaces == ["java/lang/annotation/Annotation"],
+                "Different Log4j annotation type for {}",
+                h.name
+            );
+            return Ok(());
+        }
         let contains = |names: &BTreeMap<String, String>| names.values().any(|n| n == &h.name);
         let pattern = contains(&self.converters);
         let file = contains(&self.file_converters);
         let config = contains(&self.configuration_factories);
         let convert = contains(&self.type_converters);
+        let visitor = contains(&self.strategies);
         ensure!(
-            (pattern || file || config || convert)
-                && Self::original(&h.name, &h.origin)
-                && h.origin.sha256 == digest
-                && h.diagnostic.is_none()
+            (pattern || file || config || convert || visitor)
+                && !self.visitor_methods.contains_key(&h.class_id)
                 && h.access & 0x601 == 1
                 && !self.factories.contains_key(&h.class_id)
                 && !self.configuration_methods.contains_key(&h.class_id),
@@ -149,17 +248,24 @@ impl Registry {
             h.name
         );
         let mut entries = BTreeSet::new();
-        if config || convert {
+        if config || convert || visitor {
             // These are the direct provider contracts in the locked Core JAR.
             ensure!(
                 (!config || h.superclass == CONFIGURATION_FACTORY)
+                    && (!visitor || h.superclass == VISITOR_BASE)
                     && (!convert || h.interfaces.iter().any(|i| i == TYPE_CONVERTER)),
                 "Different Log4j configuration plugin type for {}",
                 h.name
             );
             let ctor = super::client_services::constructor(h.access, &h.methods)
                 .with_context(|| format!("Missing Log4j plugin constructor for {}", h.name))?;
-            entries.insert(ctor);
+            if visitor {
+                self.visitor_methods
+                    .insert(h.class_id, BTreeSet::from([ctor]));
+            }
+            if config || convert {
+                entries.insert(ctor);
+            }
         }
         if file {
             entries.extend(Self::factory_methods(h, true)?);
@@ -419,6 +525,132 @@ mod tests {
             assert!(registry.factories.is_empty() && registry.constructors.is_empty());
             assert!(registry.capture_plugin(&h, &digest).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn visitor_strategies_follow_the_declared_class_literal_in_the_locked_package() -> Result<()> {
+        use std::io::{Cursor, Write};
+        let tag = format!("{PLUGINS}MyAnnotation");
+        let target = format!("{VISITORS}MyVisitor");
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in [STRATEGY, &tag] {
+            let mut class = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52, 0, 13];
+            for item in [
+                name,
+                "java/lang/Object",
+                "java/lang/annotation/Annotation",
+                "value",
+                "()Ljava/lang/Class;",
+                "RuntimeVisibleAnnotations",
+                &format!("L{STRATEGY};"),
+                &format!("L{target};"),
+                "unrelated",
+            ] {
+                class.push(1);
+                class.extend((item.len() as u16).to_be_bytes());
+                class.extend(item.as_bytes());
+            }
+            class.extend([7, 0, 1, 7, 0, 2, 7, 0, 3]);
+            for item in [0x2601u16, 10, 11, 1, 12, 0] {
+                class.extend(item.to_be_bytes());
+            }
+            if name == STRATEGY {
+                for item in [1u16, 0x401, 4, 5, 0, 0] {
+                    class.extend(item.to_be_bytes());
+                }
+            } else {
+                // One RuntimeVisibleAnnotations attribute with a class literal.
+                class.extend([
+                    0, 0, 0, 1, 0, 6, 0, 0, 0, 11, 0, 1, 0, 7, 0, 1, 0, 4, b'c', 0, 8,
+                ]);
+            }
+            writer.start_file(
+                format!("{name}.class"),
+                zip::write::SimpleFileOptions::default(),
+            )?;
+            writer.write_all(&class)?;
+        }
+        writer.start_file(
+            format!("{target}.class"),
+            zip::write::SimpleFileOptions::default(),
+        )?;
+        writer.write_all(b"visitor")?;
+        let mut archive = zip::ZipArchive::new(writer.finish()?)?;
+        let mut registry = Registry::default();
+        registry.visitor_strategies(&mut archive)?;
+        assert_eq!(
+            registry.strategies,
+            BTreeMap::from([(tag.clone(), target.clone())])
+        );
+        let sources = registry.plugin_sources(&mut archive)?;
+        assert_eq!(sources.len(), 3);
+        assert!(sources.contains_key(&tag) && sources.contains_key(STRATEGY));
+        assert_eq!(
+            sources[&target],
+            crate::files::digest_bytes(b"visitor").sha256
+        );
+        for bad in [
+            "I",
+            "Lother/Visitor;",
+            &format!("[L{target};"),
+            &format!("L{target}/Inner;"),
+            &format!("L{target}.Inner;"),
+        ] {
+            assert!(Registry::visitor_target(bad).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn visitor_constructor_and_its_annotation_require_matching_origins() -> Result<()> {
+        use super::super::batch_catalog::MethodHeader;
+        let mut registry = Registry::default();
+        let tag = format!("{PLUGINS}MyAnnotation");
+        let target = format!("{VISITORS}MyVisitor");
+        registry.strategies.insert(tag.clone(), target.clone());
+        let mut h = converter();
+        let digest = h.origin.sha256.clone();
+        let rename = |h: &mut Header, name: &str| {
+            h.name = name.to_owned();
+            h.origin.jar_entry = format!("{name}.class");
+            h.origin.binary_name = name.replace('/', ".");
+        };
+        rename(&mut h, &tag);
+        assert!(registry.capture_plugin(&h, &digest).is_err());
+        h.access = 0x2601;
+        h.interfaces.push("java/lang/annotation/Annotation".into());
+        assert!(registry.capture_plugin(&h, "stale").is_err());
+        registry.capture_plugin(&h, &digest)?;
+        assert!(registry.visitor_methods.is_empty());
+        let mut h = converter();
+        rename(&mut h, &target);
+        h.methods = vec![MethodHeader {
+            id: 99,
+            name: "<init>".into(),
+            descriptor: "()V".into(),
+            access: 1,
+            code_sha256: Some("body".into()),
+        }];
+        assert!(registry.capture_plugin(&h, &digest).is_err());
+        h.superclass = VISITOR_BASE.into();
+        for (access, desc) in [(2, "()V"), (9, "()V"), (1, "(I)V")] {
+            h.methods[0].access = access;
+            h.methods[0].descriptor = desc.into();
+            assert!(registry.capture_plugin(&h, &digest).is_err());
+        }
+        h.methods[0].descriptor = "()V".into();
+        assert!(registry.capture_plugin(&h, "stale").is_err());
+        h.origin.source_id = "other.jar".into();
+        assert!(registry.capture_plugin(&h, &digest).is_err());
+        h.origin.source_id = SOURCE.into();
+        registry.capture_plugin(&h, &digest)?;
+        assert_eq!(
+            registry.visitor_methods,
+            BTreeMap::from([(17, BTreeSet::from([99]))])
+        );
+        assert!(registry.configuration_methods.is_empty() && registry.factories.is_empty());
+        assert!(registry.capture_plugin(&h, &digest).is_err());
         Ok(())
     }
 

@@ -9,7 +9,7 @@ use super::{
     batch_types::Universe,
     client_bootstrap::native_declaration,
     client_graph::{self, LinkInputs},
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_methods,
     client_process::java,
     client_reflection::{Spec, member, offset, words},
@@ -22,7 +22,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    path::Path,
 };
 
 pub(super) const GROUP: &str = "method-handles";
@@ -567,11 +566,12 @@ fn kernel(
 
 pub(super) fn build(
     session: &ReplaySession<'_>,
-    root: &Path,
+    assembly: &mut AssemblyPass<'_>,
     types: &batch_metadata::Summary,
     sensitive: &BTreeSet<(usize, usize)>,
     methods: &[Method],
 ) -> Result<Group> {
+    let root = assembly.root;
     let dir = root.join(GROUP);
     fs::create_dir(&dir)?;
     let symbols = Symbols::new()?;
@@ -601,7 +601,7 @@ pub(super) fn build(
         data.push(b'\n');
     }
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &data)?;
-    client_metadata::assemble(&dir, index, units)
+    assembly.assemble(&dir, index, units)
 }
 
 pub(super) fn verify(

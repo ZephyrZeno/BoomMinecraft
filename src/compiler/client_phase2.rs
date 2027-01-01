@@ -8,7 +8,7 @@ use super::{
     batch_compile::{Symbols, write_unit},
     batch_frames, client_bootstrap, client_files as files, client_graph, client_jimage as image,
     client_loader as loader, client_memory as memory,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_modules as modules, client_nio as nio, client_output as output, client_perf as perf,
     client_process::{CALLBACKS, Field, java},
     client_winpaths as paths, client_zip as zip,
@@ -19,7 +19,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    path::Path,
 };
 
 pub(super) const GROUP: &str = "module-bootstrap";
@@ -381,7 +380,7 @@ fn body(session: &ReplaySession<'_>, mirrors: &batch_classes::Summary) -> Result
 
 pub(super) fn build(
     session: &ReplaySession<'_>,
-    root: &Path,
+    assembly: &mut AssemblyPass<'_>,
     mirrors: &batch_classes::Summary,
     snapshot: &crate::boot_modules::Snapshot,
     methods: &[Method],
@@ -389,6 +388,7 @@ pub(super) fn build(
     java_runtime: &crate::tools::JavaIdentity,
     unsafe_fields: &super::batch_unsafe_fields::Summary,
 ) -> Result<Group> {
+    let root = assembly.root;
     let mut body = body(session, mirrors)?;
     body.push_str(&loader::emit(session, methods)?);
     body.push_str(&paths::emit(
@@ -479,7 +479,7 @@ pub(super) fn build(
     fs::create_dir(&dir)?;
     let unit = write_unit(&Symbols::new()?, &dir.join("0000.asm"), 0, &body, false)?;
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &records)?;
-    client_metadata::assemble(&dir, index, vec![unit])
+    assembly.assemble(&dir, index, vec![unit])
 }
 
 pub(super) fn verify(

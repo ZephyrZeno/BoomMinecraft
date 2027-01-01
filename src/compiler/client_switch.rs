@@ -7,7 +7,7 @@ use super::{
     classfile::{ClassFile, DynamicSite},
     client_calls,
     client_graph::{self, LinkInputs},
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_reflection::member,
     symbolic::Constant,
     translation_ir::Class,
@@ -191,9 +191,10 @@ impl Requests {
     pub(super) fn build(
         mut self,
         c: &Catalog,
-        root: &Path,
+        assembly: &mut AssemblyPass<'_>,
         link: &LinkInputs,
     ) -> Result<Option<Manifest>> {
+        let root = assembly.root;
         ensure!(self.pending.is_empty(), "Unvisited typeSwitch source");
         let requested = link.unresolved();
         self.sites.retain(|label, _| requested.contains(label));
@@ -224,7 +225,7 @@ impl Requests {
             initializer,
             check_index,
             profile: PROFILE.into(),
-            group: client_metadata::assemble(&dir, index, vec![unit])?,
+            group: assembly.assemble(&dir, index, vec![unit])?,
         }))
     }
 }

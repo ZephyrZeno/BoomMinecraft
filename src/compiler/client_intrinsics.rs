@@ -5,14 +5,13 @@ use super::{
     batch_class_bootstrap::{Method, native_adapter},
     batch_compile::{Symbols, write_unit},
     cds, client_graph,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     scoped_memory,
 };
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
 };
 
 pub(super) const GROUP: &str = "client-intrinsics";
@@ -75,7 +74,8 @@ fn adapter(owner: &str, method: usize, class: usize, operation: u32) -> Result<S
     Ok(native_adapter(method, class, pool, service, operation))
 }
 
-pub(super) fn build(catalog: &Catalog, root: &Path) -> Result<Group> {
+pub(super) fn build(catalog: &Catalog, assembly: &mut AssemblyPass<'_>) -> Result<Group> {
+    let root = assembly.root;
     let mut body = String::from(KERNEL);
     // The client profile does not enable preview class files. Only the JDK
     // initializer may copy this immutable VM option to PreviewFeatures.ENABLED.
@@ -144,7 +144,7 @@ pub(super) fn build(catalog: &Catalog, root: &Path) -> Result<Group> {
     fs::create_dir(&dir)?;
     let unit = write_unit(&Symbols::new()?, &dir.join("0000.asm"), 0, &body, false)?;
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &methods)?;
-    client_metadata::assemble(&dir, index, vec![unit])
+    assembly.assemble(&dir, index, vec![unit])
 }
 
 pub(super) fn verify_symbols(

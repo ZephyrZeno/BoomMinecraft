@@ -8,7 +8,7 @@ use super::{
     classfile::{ClassFile, DynamicSite, MethodHandle},
     client_calls::{self, Expansion},
     client_graph::LinkInputs,
-    client_metadata::{Group, assemble},
+    client_metadata::{AssemblyPass, Group},
     hierarchy,
     lambdas::{self, Plan},
     original_replay::ReplaySession,
@@ -472,9 +472,10 @@ impl Requests {
     pub(super) fn build(
         self,
         session: &ReplaySession<'_>,
-        dir: &Path,
+        assembly: &mut AssemblyPass<'_>,
         link: &LinkInputs,
     ) -> Result<Option<Manifest>> {
+        let dir = assembly.root;
         let pool = &session.lambdas;
         if pool.generated.is_empty() && self.0.is_empty() {
             return Ok(None);
@@ -592,7 +593,7 @@ impl Requests {
             sites.len()
         );
         Ok(Some(Manifest {
-            group: assemble(&dir, files::digest(&path)?, units)?,
+            group: assembly.assemble(&dir, files::digest(&path)?, units)?,
             bootstrap_method: pool.bootstrap_method,
             bootstrap_sha256: pool.bootstrap_sha256.clone(),
             classes: pool.generated.len(),

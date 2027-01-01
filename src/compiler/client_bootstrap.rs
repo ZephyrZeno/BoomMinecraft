@@ -7,7 +7,7 @@ use super::{
     batch_unsafe_fields, batch_unsafe_memory, batch_vm, client_arrays, client_calls, client_clone,
     client_graph::{self, LinkInputs},
     client_handles, client_intrinsics,
-    client_metadata::{Group, assemble},
+    client_metadata::{AssemblyPass, Group},
     client_natives, client_phase2, client_process, client_reflection, client_streams,
     client_workers,
     original_replay::ReplaySession,
@@ -309,7 +309,7 @@ impl Services {
     pub(super) fn build(
         session: &ReplaySession<'_>,
         inputs: &InputLock,
-        dir: &Path,
+        assembly: &mut AssemblyPass<'_>,
         types: &batch_metadata::Summary,
         classes: &batch_class_state::Summary,
         strings: &batch_literals::Summary,
@@ -320,6 +320,7 @@ impl Services {
         handles: Group,
         unsafe_fields: batch_unsafe_fields::Summary,
     ) -> Result<Self> {
+        let dir = assembly.root;
         let string = &strings.source_layout;
         let catalog = session.catalog();
         let mut selected = Ids::new();
@@ -340,11 +341,11 @@ impl Services {
         groups.insert(client_handles::GROUP.into(), handles);
         groups.insert(
             client_arrays::GROUP.into(),
-            client_arrays::build(session, types, dir)?,
+            client_arrays::build(session, types, assembly)?,
         );
         groups.insert(
             client_clone::GROUP.into(),
-            client_clone::build(catalog, dir)?,
+            client_clone::build(catalog, assembly)?,
         );
         groups.insert(client_process::GROUP.into(), process);
         groups.insert(client_workers::GROUP.into(), workers);
@@ -360,17 +361,17 @@ impl Services {
         macro_rules! group {
             ($folder:literal, $summary:expr) => {{
                 let s = $summary;
-                let g = assemble(&dir.join($folder), s.index.digest, s.units)?;
+                let g = assembly.assemble(&dir.join($folder), s.index.digest, s.units)?;
                 groups.insert($folder.into(), g);
             }};
         }
         groups.insert(
             client_intrinsics::GROUP.into(),
-            client_intrinsics::build(catalog, dir)?,
+            client_intrinsics::build(catalog, assembly)?,
         );
         groups.insert(
             client_streams::GROUP.into(),
-            client_streams::build(session, dir)?,
+            client_streams::build(session, assembly)?,
         );
         group!("properties", props);
         group!(

@@ -8,7 +8,7 @@ use super::{
     client_calls,
     client_graph::{self, LinkInputs},
     client_hidden,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_process::java,
     client_reflection::{member, offset},
     original_replay::ReplaySession,
@@ -426,10 +426,11 @@ impl Requests {
     pub(super) fn build(
         mut self,
         session: &ReplaySession<'_>,
-        root: &Path,
+        assembly: &mut AssemblyPass<'_>,
         link: &LinkInputs,
         tables: &Tables,
     ) -> Result<Option<Manifest>> {
+        let root = assembly.root;
         ensure!(self.pending.is_empty(), "Missing MethodHandle class files");
         self.sites
             .retain(|k, _| link.imports(k) && !link.defines(k));
@@ -516,7 +517,7 @@ impl Requests {
             &serde_json::to_vec(&plan)?,
         )?;
         Ok(Some(Manifest {
-            group: client_metadata::assemble(&dir, index, units)?,
+            group: assembly.assemble(&dir, index, units)?,
         }))
     }
 }

@@ -9,7 +9,7 @@ use super::{
     classfile::{ClassFile, DynamicSite, MethodHandle},
     client_calls,
     client_graph::LinkInputs,
-    client_metadata::{Group, assemble},
+    client_metadata::{AssemblyPass, Group},
     client_record_asm,
     original_replay::ReplaySession,
     records::{BOOTSTRAP, BOOTSTRAP_OWNER},
@@ -300,9 +300,10 @@ impl Requests {
         mut self,
         session: &ReplaySession<'_>,
         shape: &StringShape,
-        dir: &Path,
+        assembly: &mut AssemblyPass<'_>,
         link: &LinkInputs,
     ) -> Result<Option<Manifest>> {
+        let dir = assembly.root;
         ensure!(self.pending.is_empty(), "Unvisited record class");
         let required = link.unresolved();
         self.sites.retain(|k, _| required.contains(k));
@@ -355,7 +356,7 @@ impl Requests {
             profile: PROFILE.into(),
             bootstrap: bsm.method,
             initializer,
-            group: assemble(&dir, files::digest(&path)?, units)?,
+            group: assembly.assemble(&dir, files::digest(&path)?, units)?,
         }))
     }
 }

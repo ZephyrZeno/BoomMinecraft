@@ -255,7 +255,11 @@ impl LinkInputs {
         // Keep each earlier group and its transitive dependencies in place.
         // A class may already be reachable but lack a reflective entry.
         let plugins = &lookup.providers.log4j;
-        for roots in [&plugins.factories, &plugins.configuration_methods] {
+        for roots in [
+            &plugins.factories,
+            &plugins.configuration_methods,
+            &plugins.visitor_methods,
+        ] {
             if !needed.is_empty() {
                 break;
             }
@@ -410,7 +414,7 @@ pub(super) fn verify_archive(
     read_archive(path, archive, name, source).map(drop)
 }
 
-fn read_archive(
+pub(super) fn read_archive(
     path: &Path,
     archive: &FileDigest,
     name: &str,
@@ -492,20 +496,24 @@ fn retry_self_contained(module: &str) -> bool {
     assembly_cache::self_contained(code.as_bytes())
 }
 
+pub(super) fn restore_checked(from: &Path, to: &Path, digest: &FileDigest) -> Result<Vec<u8>> {
+    jdk::plain_chain(from)?;
+    ensure!(!to.try_exists()?, "Occupied client retry output");
+    if fs::hard_link(from, to).is_err() {
+        // Volumes without hard links still avoid running ml64 again.
+        let bytes = checked(from, digest)?;
+        fs::File::create_new(to)?.write_all(&bytes)?;
+    }
+    checked(to, digest)
+}
+
 impl RetryPacks {
     fn restore(&self, from_index: usize, to: &Path, digest: &FileDigest) -> Result<Vec<u8>> {
         let from = self
             .dir
             .join(format!("deps-{from_index}"))
             .with_extension(to.extension().context("Missing pack extension")?);
-        jdk::plain_chain(&from)?;
-        ensure!(!to.try_exists()?, "Occupied client retry output");
-        if fs::hard_link(&from, to).is_err() {
-            // Volumes without hard links still avoid running ml64 again.
-            let bytes = checked(&from, digest)?;
-            fs::File::create_new(to)?.write_all(&bytes)?;
-        }
-        checked(to, digest)
+        restore_checked(&from, to, digest)
     }
 
     // Objects are position independent. The ZIP member is named for its
@@ -1398,6 +1406,7 @@ mod tests {
             BTreeMap::from([(5, Ids::from([50, 51])), (6, Ids::from([60, 61]))]);
         roots.providers.log4j.configuration_methods =
             BTreeMap::from([(6, Ids::from([63])), (7, Ids::from([70]))]);
+        roots.providers.log4j.visitor_methods = BTreeMap::from([(8, Ids::from([80]))]);
         let mut link = LinkInputs::default();
         link.reflective.insert(5);
         let mut seen = Ids::from([50, 60]);
@@ -1407,6 +1416,7 @@ mod tests {
             Ids::from([40, 42]),
             Ids::from([51, 61, 62]),
             Ids::from([63, 70, 72]),
+            Ids::from([80, 82]),
             Ids::new(),
         ] {
             let mut needed = Ids::new();
@@ -1423,8 +1433,8 @@ mod tests {
             )?;
             assert_eq!(needed, expected);
         }
-        assert_eq!(inits, [4, 6, 7]);
-        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7]));
+        assert_eq!(inits, [4, 6, 7, 8]);
+        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7, 8]));
         Ok(())
     }
 

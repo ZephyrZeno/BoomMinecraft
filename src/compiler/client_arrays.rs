@@ -8,7 +8,7 @@ use super::{
     batch_frames, batch_metadata,
     client_bootstrap::native_declaration,
     client_graph::{self, LinkInputs},
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_process::java,
     client_reflection::{BOXES, Spec, member, words},
     original_replay::ReplaySession,
@@ -19,7 +19,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
-    path::Path,
 };
 
 pub(super) const GROUP: &str = "reflection-arrays";
@@ -146,8 +145,9 @@ fn components(session: &ReplaySession<'_>, types: &batch_metadata::Summary) -> R
 pub(super) fn build(
     session: &ReplaySession<'_>,
     types: &batch_metadata::Summary,
-    root: &Path,
+    assembly: &mut AssemblyPass<'_>,
 ) -> Result<Group> {
+    let root = assembly.root;
     let c = session.catalog();
     let array = session
         .universe()
@@ -194,7 +194,7 @@ pub(super) fn build(
         write_unit(&symbols, &dir.join("0001.asm"), 1, &table, false)?,
     ];
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &data)?;
-    client_metadata::assemble(&dir, index, units)
+    assembly.assemble(&dir, index, units)
 }
 
 pub(super) fn verify(

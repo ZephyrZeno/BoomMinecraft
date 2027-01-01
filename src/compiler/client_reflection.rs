@@ -12,7 +12,7 @@ use super::{
     client_calls, client_class_attributes as attributes, client_constant_pool, client_fields,
     client_graph::LinkInputs,
     client_interfaces, client_invoke,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_methods, client_natives, client_nesting,
     original_replay::ReplaySession,
     symbolic::{JavaType, MethodType},
@@ -492,12 +492,13 @@ impl Sources {
     pub(super) fn build(
         self,
         session: &ReplaySession<'_>,
-        root: &Path,
+        assembly: &mut AssemblyPass<'_>,
         types: &batch_metadata::Summary,
         classes: &batch_class_state::Summary,
         link: &LinkInputs,
         string: &super::batch_literals::StringShape,
     ) -> Result<Group> {
+        let root = assembly.root;
         let c = session.catalog();
         let u = session.universe();
         let mut methods = Vec::new();
@@ -737,7 +738,7 @@ impl Sources {
             m.assembly_unit = units.len() - 1;
         }
         let index = write_index(&dir, &h, &methods, &entries, &targets, &nesting, &plan)?;
-        client_metadata::assemble(&dir, index, units)
+        assembly.assemble(&dir, index, units)
     }
 }
 

@@ -5,11 +5,11 @@ use super::{
     batch_class_bootstrap::Method,
     batch_compile::{Symbols, write_unit},
     batch_frames, batch_metadata, client_calls, client_graph,
-    client_metadata::{self, Group},
+    client_metadata::{AssemblyPass, Group},
     client_process::{self, CALLBACKS, java},
 };
 use anyhow::{Context, Result, ensure};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs};
 
 const THREAD: &str = "java/lang/Thread";
 const REFERENCE: &str = "java/lang/ref/Reference";
@@ -265,12 +265,13 @@ fn kernels(body: &mut String, object: usize, ctor: usize) {
 
 pub(super) fn build(
     c: &Catalog,
-    root: &Path,
+    assembly: &mut AssemblyPass<'_>,
     types: &batch_metadata::Summary,
     calls: &client_calls::Calls,
     ids: &[usize; CALLBACKS.len()],
     methods: &[Method],
 ) -> Result<Group> {
+    let root = assembly.root;
     let run = run_dispatch(c, calls, ids[10])?;
     let mut body = data(c, types.type_capacity, run, ids)?;
     body.push_str("CLIENT_INIT_ERRORS EQU 1\n");
@@ -331,7 +332,7 @@ pub(super) fn build(
     fs::create_dir(&dir)?;
     let unit = write_unit(&Symbols::new()?, &dir.join("0000.asm"), 0, &body, false)?;
     let index = client_graph::archive_file(&dir.join("index.zip"), "methods.jsonl", &records)?;
-    client_metadata::assemble(&dir, index, vec![unit])
+    assembly.assemble(&dir, index, vec![unit])
 }
 
 pub(super) fn verify(
