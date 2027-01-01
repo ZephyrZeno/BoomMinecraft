@@ -279,7 +279,7 @@ pub(super) fn owner(store: &Store, id: usize, name: &str) -> Result<Header> {
         h.class_id == id
             && h.name == name
             && h.origin.loader == "bootstrap"
-            && h.origin.source_id == "jdk:java.base"
+            && h.origin.source_id == super::client_bootstrap::service_source(name)
             && h.origin.generated.is_none(),
         "Mismatched native owner"
     );

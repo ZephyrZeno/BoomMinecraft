@@ -57,6 +57,7 @@ mod client_lambdas;
 mod client_loader;
 mod client_log4j;
 mod client_lookup;
+mod client_management;
 mod client_memory;
 mod client_metadata;
 mod client_methods;

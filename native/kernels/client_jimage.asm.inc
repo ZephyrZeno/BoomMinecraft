@@ -19,6 +19,10 @@ boom_client_jimage_open PROC FRAME
  mov eax,2
  cmp client_jimage_state,0
  jne cji_open_return
+ ; Start once before the first Java call, independent of library load time.
+ call boom_management_start
+ test eax,eax
+ jnz cji_open_return
  lea rcx,client_jimage_owner
  mov edx,128
  mov r8d,1
@@ -86,17 +90,25 @@ cji_retire:
  lock cmpxchg DWORD PTR [boom_provider_jimage_native_map_pool+28],edx
  jne cji_busy
 cji_check_pin:
- mov eax,2
- cmp DWORD PTR [boom_jimage_library_module+28],3
- je cji_close_return
- cmp QWORD PTR [boom_jimage_library_module+16],0
- je cji_unpinned
- lea rcx,boom_jimage_library_module
+ ; Release the extension before management and jimage. Each module owns
+ ; one OS image pin, even when multiple descriptors share the same HMODULE.
+ lea rcx,[boom_jimage_library_module+64*(CLIENT_MODULE_COUNT-1)]
+cji_module:
+ cmp DWORD PTR [rcx+28],3
+ je cji_busy
+ cmp QWORD PTR [rcx+16],0
+ je cji_previous
+ mov QWORD PTR [rsp+32],rcx
  call lib_close_module
  test eax,eax
  jnz cji_close_return
- mov DWORD PTR [boom_jimage_library_module+28],0
-cji_unpinned:
+ mov rcx,QWORD PTR [rsp+32]
+ mov DWORD PTR [rcx+28],0
+cji_previous:
+ lea rax,boom_jimage_library_module
+ sub rcx,64
+ cmp rcx,rax
+ jae cji_module
  mov eax,2
  cmp QWORD PTR [boom_native_library_pins],0
  jne cji_close_return

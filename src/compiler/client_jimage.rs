@@ -113,12 +113,17 @@ pub(super) fn append(dst: &mut String, code: &str) {
     }
 }
 
-// Specialize the shared library lifecycle for a single compiled-in module.
+// Use the shared library lifecycle with the client module table.
 // The loader still runs the original class initializer, uses a real image
 // handle and publishes the handle only after the attached-thread and owner
 // checks. No native address is looked up in the installed JDK.
 fn library() -> Result<String> {
-    let mut out = String::new();
+    // This client-owned table declares its own data exports. The shared
+    // provider filter below retains only pools and counters.
+    let mut out = String::from(include_str!(
+        "../../native/providers/client_jimage_library.asm.inc"
+    ));
+    out.push('\n');
     let builtin = include_str!("../../native/providers/builtin_module_context.asm.inc");
     append(
         &mut out,
@@ -130,15 +135,10 @@ fn library() -> Result<String> {
     );
     let extra =
         include_str!("../../native/providers/native_library_jimage.asm.inc").replace("\r\n", "\n");
-    let helpers = section(&extra, "jlib_source_name PROC", "jlib_on_close ENDP")?;
-    // Compare the full .dll suffix too: foreign library names must not
-    // match the jimage builtin simply because they have the same length.
-    let suffix = " cmp ecx,6\n jae jls_matched_unit\n";
-    ensure!(
-        helpers.matches(suffix).count() == 1,
-        "Changed builtin library name check"
+    append(
+        &mut out,
+        section(&extra, "jlib_on_load PROC", "jlib_on_close ENDP")?,
     );
-    append(&mut out, &helpers.replace(suffix, ""));
     let lifecycle = include_str!("../../native/providers/native_library_lifecycle.asm.inc");
     let mut service = section(
         lifecycle,
@@ -148,17 +148,16 @@ fn library() -> Result<String> {
     .to_string();
     for (old, new, n) in [
         ("boom_native_library_service", LIBRARY.1, 2),
-        ("cmp DWORD PTR [rdi+8],2", "cmp DWORD PTR [rdi+8],1", 1),
-        ("mov ecx,2", "mov ecx,1", 1),
-        ("mov r8d,3", "mov r8d,6", 2),
-        ("mov r8d,7", "mov r8d,10", 1),
-        ("call lib_source_name", "call jlib_source_name", 3),
-        ("call lib_new_module_name", "call jlib_new_module_name", 1),
         (
-            "call lib_raise_bad_version",
-            "call jlib_raise_bad_version",
+            "cmp DWORD PTR [rdi+8],2",
+            "cmp DWORD PTR [rdi+8],CLIENT_MODULE_COUNT",
             1,
         ),
+        ("mov ecx,2", "mov ecx,CLIENT_MODULE_COUNT", 1),
+        // The original net/nio dispatcher passed fixed lengths of 3 and 7.
+        // The client classifier uses the table length plus a 0/4 suffix.
+        ("mov r8d,3", "xor r8d,r8d", 2),
+        ("mov r8d,7", "mov r8d,4", 1),
     ] {
         ensure!(
             service.matches(old).count() == n,
@@ -231,10 +230,6 @@ pub(super) fn emit(
     append(
         &mut out,
         include_str!("../../native/providers/library_name_normal.asm.inc"),
-    );
-    append(
-        &mut out,
-        include_str!("../../native/providers/client_jimage_library.asm.inc"),
     );
     out.push_str(&library()?);
     append(
@@ -353,9 +348,19 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn builtin_library_binds_only_to_the_open_mapping() -> Result<()> {
+    fn builtin_libraries_use_the_bounded_client_table() -> Result<()> {
         let service = library()?;
         assert!(service.contains("call boom_jimage_native_map_ready"));
+        for name in ["management", "management_ext"] {
+            assert!(
+                service
+                    .lines()
+                    .any(|line| line == format!("PUBLIC boom_{name}_library_module"))
+            );
+        }
+        assert!(service.contains("cmp DWORD PTR [rdi+8],CLIENT_MODULE_COUNT"));
+        assert!(service.contains("mov ecx,CLIENT_MODULE_COUNT"));
+        assert_eq!(service.matches("call lib_source_name").count(), 3);
         assert!(
             service.contains("call GetModuleHandleExW") && service.contains("call FreeLibrary")
         );

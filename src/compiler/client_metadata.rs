@@ -834,7 +834,8 @@ pub(super) fn build(
                             && m.code_length == 0
                             && m.flags & 32 != 0
                             && m.access == access
-                            && m.source_id == "jdk:java.base"
+                            && m.source_id
+                                == super::client_bootstrap::service_source(&m.class_name)
                             && m.loader == "bootstrap",
                         "Invalid native trace method"
                     );

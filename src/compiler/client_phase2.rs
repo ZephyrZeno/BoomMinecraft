@@ -7,7 +7,7 @@ use super::{
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
     batch_frames, client_bootstrap, client_files as files, client_graph, client_jimage as image,
-    client_loader as loader, client_memory as memory,
+    client_loader as loader, client_management as management, client_memory as memory,
     client_metadata::{AssemblyPass, Group},
     client_modules as modules, client_nio as nio, client_output as output, client_perf as perf,
     client_process::{CALLBACKS, Field, java},
@@ -256,6 +256,7 @@ pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'sta
         .chain(output::SPECS)
         .chain(perf::SPECS)
         .chain(zip::SPECS)
+        .chain(management::SPECS)
 }
 
 pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 6]> {
@@ -281,7 +282,7 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
                 | zip::CRC
                 | zip::ADLER => 0x21,
                 files::FD | perf::OWNER => 0x31,
-                image::BUFFER | nio::OWNER => 0x20,
+                image::BUFFER | nio::OWNER | management::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
                 BOOT | loader::PHANTOM | paths::THROWABLE | ATOMIC_LONG => 0x21,
                 loader::LOADER | loader::REFERENCE => 0x421,
@@ -409,6 +410,8 @@ pub(super) fn build(
     body.push_str(&files::emit(session, unsafe_fields, callbacks)?);
     body.push_str(&perf::emit(session, methods, callbacks)?);
     body.push_str(&zip::emit(session, unsafe_fields, callbacks)?);
+    let vm = session.catalog().lookup("bootstrap", management::OWNER)?;
+    body.push_str(&management::emit(session, vm)?);
     let inflater = java(session.catalog(), zip::INFLATER)?;
     let crc = java(session.catalog(), zip::CRC)?;
     let adler = java(session.catalog(), zip::ADLER)?;
@@ -437,6 +440,7 @@ pub(super) fn build(
             _ if m.class_id == inflater => zip::SERVICE,
             _ if m.class_id == crc || m.class_id == adler => zip::CHECKSUM,
             _ if m.class_id == counters => perf::SERVICE,
+            _ if m.class_id == vm => management::SERVICE,
             "initIDs" if m.class_id == raf => files::IDS,
             _ if m.class_id == raf => files::RANDOM,
             _ if m.class_id == input || m.class_id == fd => files::READER,
@@ -526,6 +530,7 @@ pub(super) fn verify(
     }
     modules::verify(link, defs, refs, owners, headers, ids)?;
     image::verify(defs, refs, owners, ids)?;
+    management::verify(defs, refs, &headers[management::OWNER])?;
     memory::verify(defs, refs)?;
     nio::verify(defs, refs, owners, ids[27])?;
     files::verify(defs, refs, owners, ids)?;
@@ -538,6 +543,7 @@ pub(super) fn verify(
     for name in refs {
         if [
             "boom_field_map",
+            "boom_s",
             "boom_t",
             "boom_layout",
             "boom_class",

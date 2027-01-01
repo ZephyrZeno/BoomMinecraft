@@ -128,7 +128,7 @@ Windows 路径服务支持路径规范化、驱动器目录和只读文件查询
 
 #### JDK 模块文件与直接缓冲区
 
-[客户端编译器](../src/compiler/client_jimage.rs)用输入锁中的 JDK 21 路径设置 `java.home`，把 `lib/modules` 的路径和摘要纳入入口缓存键。启动前再次检查文件摘要。[汇编入口](../native/kernels/client_jimage.asm.inc)在类初始化之前以只读方式映射该文件，退出时在工作线程和信号分发线程结束后解除映射。`NativeLibraries` 目前仅支持编译进程序的 `jimage` 服务，其他本地库仍需各自适配。
+[客户端编译器](../src/compiler/client_jimage.rs)用输入锁中的 JDK 21 路径设置 `java.home`，把 `lib/modules` 的路径和摘要纳入入口缓存键。启动前再次检查文件摘要。[汇编入口](../native/kernels/client_jimage.asm.inc)在类初始化之前以只读方式映射该文件，退出时在工作线程和信号分发线程结束后解除映射。`NativeLibraries` 可以识别编译进程序的 `jimage`、`management` 和 `management_ext`。加载器核对完整的库名和映射名，每个模块独立记录加载状态和系统引用。程序关闭时依次释放管理扩展、基础管理库和模块映射库。其他本地库仍需各自适配。
 
 `NativeImageBuffer.getNativeMap` 按路径查找已打开的映射，命中后调用原始 `DirectByteBuffer(long, long)` 构造器。初始化期间，`AtomicLong.VMSupportsCS8` 通过 `CPUID` 查询处理器能力。汇编代码只在映射范围内读取字节、字符、短整数、整数和长整数，允许将其中的字节复制到已检查的 Java 字节数组。
 
@@ -817,6 +817,16 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 最终映像有 509,700 个汇编方法体。原版客户端覆盖 68,224 / 71,190 个方法，仍有 2,210 个未解析符号。无账号 `Main` 仍因缺少 `accessToken` 停止。隔离的计时器检查用完重编次数后保留了一份 1,279 字节的新请求。
 
 另外十次带计数器的隔离跟踪中，八次观察到 `QueueLogAppender.createAppender`、队列构造方法和 `TimeBasedTriggeringPolicy$Builder.build` 正常返回。十次均未完成日志上下文启动。用未插入计数器的汇编入口复测六次，四次先记录了找不到 `management` 库的错误，随后在参数拆箱时请求 900 字节的动态类。另两次在展开数组参数时请求 1,259 字节的动态类。六次均停在类定义请求处。独立复测未将这些请求写回启动缓存。
+
+### 客户端管理库与启动时间
+
+[客户端模块表](../native/providers/client_jimage_library.asm.inc)为 `management` 和 `management_ext` 分配独立的加载状态。两者复用[汇编管理服务](../native/providers/management.asm.inc)，在首次调用 Java 方法前记录启动时刻。扩展库当前支持加载和卸载，扩展查询仍需逐项接入。
+
+[编译器](../src/compiler/client_management.rs)只从原始 `java.management` 模块绑定 `VMManagementImpl` 的七个原生声明，并按字段名定位八个可选能力标志。对照同样包含 104 份动态定义的旧映像，未解析符号从 2,210 降至 2,203，恰好移除了这七个方法。576 项单元测试、14 项 Windows 原生集成测试和启动器自检通过。
+
+在五次独立的计时器跟踪中，`ManagementFactory`、`PlatformMBeanProviderImpl` 和 `VMManagementImpl` 均完成初始化。版本、可选能力、虚拟机参数和启动时间查询均正常返回，关闭后三个模块的系统引用归零。未插入计数器的六次复测都在 `OnStartupTriggeringPolicy.initStartTime` 中请求了同一份 940 字节的 `LambdaForm$DMH.invokeInterface`。其中的 `checkReceiver` 调用尚未通过翻译器校验。
+
+无账号 `Main` 仍在必填参数检查处退出。之前在日志加载失败后遇到的具名类 `BoundMethodHandle$Species_LI` 仍待适配。
 
 ### 无账号启动诊断
 

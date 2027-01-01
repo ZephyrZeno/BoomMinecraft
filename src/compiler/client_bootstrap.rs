@@ -1,4 +1,4 @@
-//! Original java.base entries called by the assembly process, including methods
+//! Original bootstrap JDK entries called by the assembly process, including methods
 //! that have no Java caller. Keep their Java bodies in the normal dependency
 //! graph and only bind exact native declarations to the existing MASM services.
 use super::{
@@ -136,14 +136,30 @@ struct Spec {
     operation: Option<u32>,
 }
 
+// Keep all existing java.base bindings pinned. Only the original management
+// provider has a different declaring module.
+pub(super) fn service_source(owner: &str) -> &'static str {
+    if owner == super::client_management::OWNER {
+        super::client_management::SOURCE
+    } else {
+        "jdk:java.base"
+    }
+}
+
 pub(super) fn native_declaration(
     c: &super::batch_catalog::Catalog,
     expected: u16,
     (owner, name, descriptor, access, operation): (&str, &str, &str, u16, u32),
 ) -> Result<super::batch_class_bootstrap::Method> {
     use super::batch_class_bootstrap::Method;
-    let class_id = client_process::java(c, owner)?;
+    let class_id = c.lookup("bootstrap", owner)?;
     let node = &c.nodes[class_id];
+    ensure!(
+        node.origin.loader == "bootstrap"
+            && node.origin.generated.is_none()
+            && node.origin.source_id == service_source(owner),
+        "Wrong provider source for {owner}"
+    );
     let mut matches = node
         .methods
         .iter()
@@ -329,7 +345,7 @@ impl Services {
         session.visit_classes(&selected, &ClassArchives::default(), |c, _| {
             ensure!(
                 c.origin.loader == "bootstrap"
-                    && c.origin.source_id == "jdk:java.base"
+                    && c.origin.source_id == service_source(&c.name)
                     && c.origin.generated.is_none(),
                 "Invalid VM service owner"
             );
@@ -681,7 +697,17 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 250);
+        assert_eq!(specs.len(), 257);
+        for (owner, name, desc, access, op) in super::super::client_management::SPECS {
+            assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
+                && s.owner == owner
+                && s.name == name
+                && s.descriptor == desc
+                && s.access == access
+                && s.operation == Some(op)));
+            assert_eq!(service_source(owner), "jdk:java.management");
+        }
+        assert_eq!(service_source("sun/management/Other"), "jdk:java.base");
         for (owner, name, desc, access, op) in super::super::client_inet::SPECS
             .into_iter()
             .chain([super::super::client_stack_elements::SPEC])
