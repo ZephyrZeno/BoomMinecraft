@@ -766,7 +766,17 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 四次独立采样得到相同的 812 字节定义。随后打包版从 70 份定义开始，自动收集并编入了这份 `$BMH` 和另一份 898 字节的 `$MH`，新增四个汇编方法体。两次重编各复用 1,645 / 1,646 个依赖包。最终映像中有 507,411 个方法体，原版客户端仍覆盖 68,224 / 71,190 个方法。运行时加载后有 2,209 个未解析符号。
 
-在最后一轮输入上独立跟踪五次，每次都完成了三个布尔字段访问器的创建和三次布尔值读取，Log4j 的 `PluginBuilder.validateFields` 正常返回。新定义完成了初始化，跟踪中未调用两份新定义的转发方法，也未执行布尔字段写入。计时器检查随后在 `MethodHandleAccessorFactory.slotCount` 偏移 62 调用 `Executable.getModifiers()` 时报告错误 20。无账号 `Main.main` 仍停在必填参数检查。563 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
+在最后一轮输入上独立跟踪五次，每次都完成了三个布尔字段访问器的创建和三次布尔值读取，Log4j 的 `PluginBuilder.validateFields` 正常返回。新定义完成了初始化，跟踪中未调用两份新定义的转发方法，也未执行布尔字段写入。计时器检查随后报告错误 20，保存的位置是 `MethodHandleAccessorFactory.slotCount` 偏移 62。后续跟踪确认这里的 `Executable.getModifiers()` 已正常返回，真正缺失的是日期格式资源的类初始化记录。无账号 `Main.main` 仍停在必填参数检查。563 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
+
+### 按继承关系补齐 JDK 地区资源
+
+在旧映像中，两次跟踪各记录到 107 次 `slotCount` 正常返回。另三次在汇编服务内读取调用栈，均确认 `Unsafe.shouldBeInitialized0` 查询的是 `sun/text/resources/cldr/ext/FormatData_zh`。JDK 的 `LocaleDataProvider` 在运行时拼接类名，按模块查找并通过反射创建资源对象。此前只编入了它的内容方法。
+
+[启动编译器](../src/compiler/client_lookup.rs)从已核对的 `java.base` 和 `jdk.localedata` 类声明恢复继承关系。平台类加载器定义的地区资源必须继承自引导类加载器的 `java.util.ResourceBundle`，并有公开、可执行的无参构造方法。[依赖分析](../src/compiler/client_graph.rs)在原有插件依赖之后加入这些入口。JDK 仍按实际语言环境选择资源，查询初始化状态不会运行构造方法。
+
+独立核对本机 JDK 的类文件、运行时类型表、反射表和初始化映射后，1,872 个符合条件的类都具备可调用的构造方法。原先只有一个，新增 1,871 个。此前的 1,646 个依赖包全部复用，新增两个包。客户端映像共 509,282 个汇编方法体，原版客户端方法覆盖仍为 68,224 / 71,190。加载运行时后仍有 2,209 个未解析符号。
+
+五次隔离跟踪中，中文日期资源的构造方法和 `getContents` 每次都执行并正常返回，`FastDatePrinter.parsePattern` 也已返回。随后三次跟踪均在静态方法句柄分派处确认，Log4j 通过 `PluginBuilder.createBuilder` 请求的 `ConsoleAppender.newBuilder()` 尚无目标入口。无账号主入口仍因缺少 `accessToken` 停止。565 项单元测试、13 项 Windows 原生集成测试和启动器自检通过。
 
 ### 无账号启动诊断
 

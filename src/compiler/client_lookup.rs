@@ -36,6 +36,7 @@ pub(super) struct Roots {
     pub builtin_names: BTreeMap<usize, (u32, String, String)>,
     pub providers: client_services::Providers,
     pub module_providers: client_module_services::Targets,
+    pub locale_bundles: BTreeMap<usize, Ids>,
     pub domains: super::client_domains::Plan,
     pub load_class: Option<usize>,
     pub early: [usize; EARLY.len()],
@@ -61,6 +62,7 @@ impl Default for Roots {
             builtin_names: BTreeMap::new(),
             providers: client_services::Providers::default(),
             module_providers: Default::default(),
+            locale_bundles: BTreeMap::new(),
             domains: Default::default(),
             load_class: None,
             early: [0; EARLY.len()],
@@ -95,6 +97,66 @@ pub(super) fn addressable(loader: &str, generated: bool, name: &str, access: u16
     loader == "bootstrap" && !generated && name != "module-info" && access & 0x8000 == 0
 }
 
+// LocaleDataProvider builds a bundle name at runtime and uses
+// Class.forName(module, name) and Class.newInstance(). Follow real JDK
+// superclasses after all shards have been read, independent of host locale.
+#[derive(Default)]
+struct LocaleBundles {
+    parents: BTreeMap<String, String>,
+    candidates: Vec<(String, usize, usize)>,
+}
+
+impl LocaleBundles {
+    const BASE: &str = "java/util/ResourceBundle";
+
+    fn capture(&mut self, h: &Header) -> Result<()> {
+        if h.origin.generated.is_some() || h.diagnostic.is_some() {
+            return Ok(());
+        }
+        match (h.origin.loader.as_str(), h.origin.source_id.as_str()) {
+            ("bootstrap", "jdk:java.base") => {}
+            ("platform", "jdk:jdk.localedata") => {
+                ensure!(
+                    h.name != Self::BASE,
+                    "Invalid platform ResourceBundle owner"
+                );
+                if let Some(ctor) = client_services::constructor(h.access, &h.methods) {
+                    self.candidates.push((h.name.clone(), h.class_id, ctor));
+                }
+            }
+            _ => return Ok(()),
+        }
+        ensure!(
+            self.parents
+                .insert(h.name.clone(), h.superclass.clone())
+                .is_none(),
+            "Duplicate JDK locale hierarchy class {}",
+            h.name
+        );
+        Ok(())
+    }
+
+    fn finish(self) -> Result<BTreeMap<usize, Ids>> {
+        let mut result = BTreeMap::new();
+        for (name, owner, ctor) in self.candidates {
+            let mut seen = BTreeSet::new();
+            let mut current = name.as_str();
+            while let Some(parent) = self.parents.get(current) {
+                ensure!(seen.insert(current), "Cyclic locale ancestry for {name}");
+                if current == Self::BASE {
+                    ensure!(
+                        result.insert(owner, Ids::from([ctor])).is_none(),
+                        "Repeated locale constructor owner {owner}"
+                    );
+                    break;
+                }
+                current = parent;
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl Roots {
     // Reconstruct the same inventory on cold and cached launches. Reading the
     // headers checks the shard and individual payload digests at the same time.
@@ -104,6 +166,7 @@ impl Roots {
         mut module_services: client_module_services::Scan,
     ) -> Result<Self> {
         let mut providers = client_services::Scan::read(input)?;
+        let mut locale = LocaleBundles::default();
         let mut signed = super::client_signers::Entries::default();
         let mut result = Self::default();
         let mut early = [None; EARLY.len()];
@@ -135,6 +198,7 @@ impl Roots {
                         .ok_or_else(|| anyhow::anyhow!("Unknown built-in class loader"))?;
                     providers.capture(&h)?;
                     module_services.capture(&h)?;
+                    locale.capture(&h)?;
                     ensure!(
                         result
                             .builtin_names
@@ -223,6 +287,7 @@ impl Roots {
         result.domains = std::mem::take(&mut providers.domains);
         result.providers = providers.finish()?;
         result.module_providers = module_services.finish()?;
+        result.locale_bundles = locale.finish()?;
         result.variable_methods = variables.finish();
         for (id, value) in result.early.iter_mut().zip(early) {
             *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
@@ -482,13 +547,14 @@ impl Roots {
             .iter()
             .chain(&plugins.configuration_methods)
             .chain(&plugins.visitor_methods)
+            .chain(&self.locale_bundles)
         {
             ensure!(
                 link.reflective.contains(owner)
                     && !ids.is_empty()
                     && ids.iter().all(|id| link.defines(&format!("boom_m{id}"))
                         && link.defines(&format!("boom_m{id}_body"))),
-                "Missing registered Log4j plugin entries for {owner}"
+                "Missing reflective method entries for {owner}"
             );
         }
         for (owner, id) in &self.providers.log4j.constructors {
@@ -564,6 +630,98 @@ mod tests {
             code_sha256: Some("body".into()),
         }
     }
+    fn locale_header(id: usize, name: &str, parent: &str, platform: bool) -> Header {
+        let (loader, module) = if platform {
+            ("platform", "jdk.localedata")
+        } else {
+            ("bootstrap", "java.base")
+        };
+        Header {
+            schema: 1,
+            class_id: id,
+            origin: crate::bytecode::ClassOrigin {
+                loader: loader.into(),
+                binary_name: name.replace('/', "."),
+                source_id: format!("jdk:{module}"),
+                jar_entry: format!("{module}/{name}.class"),
+                java_class_major: 65,
+                sha256: "2".repeat(64),
+                generated: None,
+            },
+            name: name.into(),
+            access: 0x21,
+            superclass: parent.into(),
+            interfaces: vec![],
+            fields: vec![],
+            nest_host: None,
+            nest_members: None,
+            methods: vec![method(id * 10, "<init>", "()V", 1)],
+            diagnostic: None,
+            constants: Default::default(),
+        }
+    }
+
+    #[test]
+    fn locale_bundles_follow_transitive_jdk_parents_in_any_input_order() -> Result<()> {
+        let mut scan = LocaleBundles::default();
+        let base = LocaleBundles::BASE;
+        let list = "java/util/ListResourceBundle";
+        scan.capture(&locale_header(8, "p/Data_zz", "p/Parent", true))?;
+        scan.capture(&locale_header(7, "p/Data_yy", list, true))?;
+        let mut parent = locale_header(6, "p/Parent", list, true);
+        parent.access |= 0x400;
+        scan.capture(&parent)?;
+        scan.capture(&locale_header(5, list, base, false))?;
+        scan.capture(&locale_header(4, base, "java/lang/Object", false))?;
+        scan.capture(&locale_header(3, "p/Provider", "java/lang/Object", true))?;
+        assert_eq!(
+            scan.finish()?,
+            BTreeMap::from([(7, Ids::from([70])), (8, Ids::from([80]))])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn locale_bundles_reject_ambiguous_ancestry_and_ignore_ineligible_constructors() -> Result<()> {
+        let mut scan = LocaleBundles::default();
+        let base = LocaleBundles::BASE;
+        scan.capture(&locale_header(1, base, "java/lang/Object", false))?;
+        let mut shadow = locale_header(2, "p/Data", base, true);
+        shadow.origin.loader = "vanilla-application".into();
+        scan.capture(&shadow)?;
+        let mut other = locale_header(3, "p/Data", base, true);
+        other.origin.source_id = "jdk:another.module".into();
+        scan.capture(&other)?;
+        let mut inaccessible = locale_header(4, "p/Data", base, true);
+        inaccessible.methods[0].access = 2;
+        scan.capture(&inaccessible)?;
+        let mut missing = locale_header(5, "p/Absent", base, true);
+        missing.methods[0].code_sha256 = None;
+        scan.capture(&missing)?;
+        let mut bad = locale_header(6, "p/Unparsed", base, true);
+        bad.diagnostic = Some("unreadable".into());
+        scan.capture(&bad)?;
+        assert!(scan.finish()?.is_empty());
+
+        let mut cycle = LocaleBundles::default();
+        cycle.capture(&locale_header(2, "p/A", "p/B", true))?;
+        cycle.capture(&locale_header(3, "p/B", "p/A", true))?;
+        assert!(cycle.finish().is_err());
+        let mut duplicate = LocaleBundles::default();
+        duplicate.capture(&locale_header(2, "p/Data", base, true))?;
+        assert!(
+            duplicate
+                .capture(&locale_header(3, "p/Data", base, true))
+                .is_err()
+        );
+        assert!(
+            LocaleBundles::default()
+                .capture(&locale_header(4, base, "java/lang/Object", true))
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[test]
     fn species_factories_require_a_concrete_static_method_and_the_exact_shape() -> Result<()> {
         let owner = "java/lang/invoke/BoundMethodHandle$Species_LJ";

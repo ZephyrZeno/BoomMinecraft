@@ -259,6 +259,7 @@ impl LinkInputs {
             &plugins.factories,
             &plugins.configuration_methods,
             &plugins.visitor_methods,
+            &lookup.locale_bundles,
         ] {
             if !needed.is_empty() {
                 break;
@@ -1407,6 +1408,7 @@ mod tests {
         roots.providers.log4j.configuration_methods =
             BTreeMap::from([(6, Ids::from([63])), (7, Ids::from([70]))]);
         roots.providers.log4j.visitor_methods = BTreeMap::from([(8, Ids::from([80]))]);
+        roots.locale_bundles = BTreeMap::from([(9, Ids::from([90]))]);
         let mut link = LinkInputs::default();
         link.reflective.insert(5);
         let mut seen = Ids::from([50, 60]);
@@ -1417,6 +1419,7 @@ mod tests {
             Ids::from([51, 61, 62]),
             Ids::from([63, 70, 72]),
             Ids::from([80, 82]),
+            Ids::from([90, 92]),
             Ids::new(),
         ] {
             let mut needed = Ids::new();
@@ -1433,8 +1436,8 @@ mod tests {
             )?;
             assert_eq!(needed, expected);
         }
-        assert_eq!(inits, [4, 6, 7, 8]);
-        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7, 8]));
+        assert_eq!(inits, [4, 6, 7, 8, 9]);
+        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7, 8, 9]));
         Ok(())
     }
 
