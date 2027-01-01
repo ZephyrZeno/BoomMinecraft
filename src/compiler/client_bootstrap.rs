@@ -680,7 +680,23 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 235);
+        assert_eq!(specs.len(), 237);
+        for (name, descriptor, operation) in [
+            (
+                "getSystemTimeZoneID",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                0,
+            ),
+            ("getSystemGMTOffsetID", "()Ljava/lang/String;", 1),
+        ] {
+            assert!(specs.iter().any(|s| s.group == client_process::GROUP
+                && s.owner == "java/util/TimeZone"
+                && s.name == name
+                && s.descriptor == descriptor
+                && s.access == 0x10a
+                && s.operation == Some(operation)
+                && client_process::traced(s.owner, &s.name)));
+        }
         for (name, descriptor, operation) in [
             ("getLength", "(Ljava/lang/Object;)I", 2),
             ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;", 3),

@@ -132,6 +132,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "GetCurrentThreadId"
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
             || super::client_process::ENV_IMPORTS.contains(&name.as_str())
+            || super::client_process::ZONE_IMPORTS.contains(&name.as_str())
             || super::client_jimage::IMPORTS.contains(&name.as_str())
             || super::client_files::IMPORTS.contains(&name.as_str())
             || super::client_perf::IMPORTS.contains(&name.as_str())
@@ -435,7 +436,7 @@ fn link(
         input_path(&mut rsp, path, digest)?;
     }
     input_path(&mut rsp, &runtime.lib, &runtime.lib_digest)?;
-    rsp.push_str("kernel32.lib\nsynchronization.lib\n");
+    rsp.push_str("kernel32.lib\nadvapi32.lib\nsynchronization.lib\n");
     fs::write(
         dir.join("objects.rsp"),
         "\u{feff}"

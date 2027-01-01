@@ -639,6 +639,14 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 打包启动纳入第 45 份动态定义，与上一版共享 1,628 / 1,629 个依赖目标文件。只在第 1590 号包中新生成两个方法体。隔离计时器检查中，新类的 `<clinit>` 与 `invoke` 各执行一次。原版反射调用到达 Log4j 的 `DatePatternConverter.newInstance`，随后在 `TimeZone.setDefaultZone` 偏移 25 请求尚未接入的 `getSystemTimeZoneID`。复用缓存后停止位置一致。无账号 `Main.main` 仍在参数检查处停止，未执行这些隔离检查中的调用。
 
+### 客户端读取 Windows 时区
+
+[客户端进程模块](../src/compiler/client_process.rs)按 JDK 声明绑定 `TimeZone.getSystemTimeZoneID` 和 `getSystemGMTOffsetID`，复用[现有汇编实现](../native/providers/windows_timezone.asm.inc)。两个入口共用当前镜像的 `String` 布局。运行时读取 Windows 时区设置，并通过 `java.home/lib/tzmappings` 查找时区名称，缓存中不保存本机时区。
+
+532 项库测试和 9 项 Windows x64 集成测试通过。打包启动与缓存复跑都在无账号 `Main.main` 的必填参数检查处停止。隔离计时器检查越过时区查询。对临时副本的跟踪确认它返回 `Asia/Shanghai`，单独追加的 GMT 查询返回 `GMT+08:00`。两项均与本机配置一致，服务持有的缓冲区和句柄均回到零。原版入口未调用这两个方法。
+
+本轮与上一版共享全部 1,629 个依赖目标文件。加载运行时后，未解析符号从 2,225 降至 2,223。两次隔离跟踪都显示，`CLDRLocaleProviderAdapter` 通过 `ServiceLoader` 反射构造 `sun.util.resources.cldr.provider.CLDRLocaleDataMetaInfo` 时，已有类初始化器和无参构造声明，但构造方法体未纳入镜像。`DirectMethodHandle$Holder.newInvokeSpecial` 偏移 15 的 `linkToSpecial` 因此没有可用目标。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

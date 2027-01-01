@@ -47,6 +47,27 @@ pub(super) const ENV_IMPORTS: [&str; 4] = [
     "GetEnvironmentStringsA",
     "FreeEnvironmentStringsA",
 ];
+const TIME_ZONE: &str = "java/util/TimeZone";
+const ZONE_POOL: &str = "boom_windows_timezone_pool";
+const ZONE_SERVICE: &str = "boom_provider_windows_timezone_service";
+pub(super) const ZONE_IMPORTS: [&str; 16] = [
+    "GetProcessHeap",
+    "HeapAlloc",
+    "HeapFree",
+    "GetDynamicTimeZoneInformation",
+    "GetTimeZoneInformation",
+    "GetUserGeoID",
+    "GetGeoInfoW",
+    "GetUserDefaultLCID",
+    "GetLocaleInfoW",
+    "RegOpenKeyExW",
+    "RegQueryValueExW",
+    "RegCloseKey",
+    "RegEnumKeyExW",
+    "CreateFileW",
+    "ReadFile",
+    "CloseHandle",
+];
 pub(super) type Spec = (&'static str, &'static str, &'static str, u16, u32);
 const ENV_NATIVE: Spec = (
     ENVIRONMENT,
@@ -62,13 +83,27 @@ const ACCESS_DOMAIN: Spec = (
     0x10a,
     0,
 );
-const TRACED: [Spec; 6] = [
+const TRACED: [Spec; 8] = [
     client_domains::NATIVE,
     ENV_NATIVE,
     ACCESS_DOMAIN,
     walk::CHECK,
     walk::FIRST,
     walk::FETCH,
+    (
+        TIME_ZONE,
+        "getSystemTimeZoneID",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        0x10a,
+        0,
+    ),
+    (
+        TIME_ZONE,
+        "getSystemGMTOffsetID",
+        "()Ljava/lang/String;",
+        0x10a,
+        1,
+    ),
 ];
 
 const SERVICES: [Spec; 10] = [
@@ -115,6 +150,7 @@ fn owner_access(owner: &str) -> Result<u16> {
         SIGNAL | ACCESS | client_domains::CLASS => Ok(0x31),
         ENVIRONMENT | walk::FACTORY => Ok(0x30),
         walk::WALKER => Ok(0x420),
+        TIME_ZONE => Ok(0x421),
         THREAD | OBJECT | ERROR_MODE => Ok(0x21),
         _ => anyhow::bail!("Unknown process native owner"),
     }
@@ -857,6 +893,28 @@ PUBLIC {ENV_POOL}
     Ok(text)
 }
 
+// WTZP48 reads the current Windows zone and java.home/lib/tzmappings
+// at runtime. Only the image's String layout belongs in the compiled pool.
+fn timezone_data(string: usize, value: usize, coder: usize) -> Result<String> {
+    let mut text = super::client_winpaths::string_pool("wtz_string_factory");
+    for api in ZONE_IMPORTS {
+        writeln!(text, "EXTERN {api}:PROC")?;
+    }
+    writeln!(
+        text,
+        "ALIGN 8
+PUBLIC {ZONE_POOL}
+{ZONE_POOL} DWORD 04D5A5457h,1,48,0
+ QWORD OFFSET boom_heap_ptr,OFFSET wtz_string_factory,OFFSET boom_layout{string}
+ DWORD {value},{coder}"
+    )?;
+    text.push_str(include_str!(
+        "../../native/providers/windows_timezone.asm.inc"
+    ));
+    text.push('\n');
+    Ok(text)
+}
+
 fn kernels(body: &mut String) {
     // write_unit infers the runtime imports and local procedure exports.
     for kernel in [
@@ -924,6 +982,16 @@ pub(super) fn build(
         &c.nodes[java(c, ENVIRONMENT)?].origin.sha256,
         &c.nodes[string].origin.sha256,
     )?);
+    let shape = &strings.source_layout;
+    ensure!(
+        shape.class_id == string && shape.source_sha256 == c.nodes[string].origin.sha256,
+        "TimeZone String layout does not match the image"
+    );
+    body.push_str(&timezone_data(
+        string,
+        shape.value_offset,
+        shape.coder_offset,
+    )?);
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in specs() {
         let class_id = java(s.catalog(), owner)?;
@@ -945,6 +1013,7 @@ pub(super) fn build(
         let method = node.method_ids[slot];
         let (pool, service) = match (owner, name) {
             (ENVIRONMENT, "environmentBlock") => (ENV_POOL, ENV_SERVICE),
+            (TIME_ZONE, _) => (ZONE_POOL, ZONE_SERVICE),
             (walk::FACTORY, _) => walk::CHECK_SERVICE,
             (walk::WALKER, _) => walk::SERVICE,
             (SIGNAL, "findSignal0") => (
@@ -1037,6 +1106,10 @@ pub(super) fn verify(
         client_domains::SERVICE,
         ENV_POOL,
         ENV_SERVICE,
+        ZONE_POOL,
+        ZONE_SERVICE,
+        "boom_windows_timezone_owned_handles",
+        "boom_windows_timezone_owned_buffers",
         super::client_injected::DOMAIN,
         client_domains::TABLE,
         "boom_client_domain_slots",
@@ -1060,6 +1133,12 @@ pub(super) fn verify(
         ensure!(
             refs.contains(api),
             "Missing Windows environment function {api}"
+        );
+    }
+    for api in ZONE_IMPORTS {
+        ensure!(
+            refs.contains(api),
+            "Missing Windows time zone function {api}"
         );
     }
     // The properties group is loaded after process. Check these imports
@@ -1127,6 +1206,26 @@ mod tests {
         assert_eq!(view_flags(32, false), 0);
         assert_eq!(view_flags(64, true), 5);
         assert_eq!(view_flags(8 | 64, true), 7);
+    }
+    #[test]
+    fn timezone_binds_string_layout_and_live_windows_queries() -> Result<()> {
+        let body = timezone_data(73, 0, 10)?;
+        assert!(body.contains("OFFSET wtz_string_factory,OFFSET boom_layout73\n DWORD 0,10"));
+        assert!(body.contains(&format!("{ZONE_POOL} DWORD 04D5A5457h,1,48,0")));
+        let (module, _, _) = Symbols::new()?.module(&body);
+        for api in ZONE_IMPORTS {
+            assert_eq!(module.matches(&format!("EXTERN {api}:PROC")).count(), 1);
+            assert!(module.contains(&format!("call {api}\n")));
+        }
+        for name in [
+            "boom_java_property_copy",
+            "boom_java_properties_string_pool",
+            "boom_layout73",
+            "boom_heap_ptr",
+        ] {
+            assert!(module.contains(&format!("EXTERN {name}:")));
+        }
+        Ok(())
     }
     #[test]
     fn environment_uses_image_string_and_paired_windows_imports() -> Result<()> {
