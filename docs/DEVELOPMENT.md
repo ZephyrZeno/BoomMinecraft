@@ -828,6 +828,14 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 无账号 `Main` 仍在必填参数检查处退出。之前在日志加载失败后遇到的具名类 `BoundMethodHandle$Species_LI` 仍待适配。
 
+### 带接收对象检查的接口方法句柄
+
+[动态类校验器](../src/compiler/client_hidden.rs)现可识别 JDK 在调用接口方法前执行 `DirectMethodHandle.checkReceiver` 的形式。它按原始字节码核对接收对象、临时变量和后续参数，保留接收对象检查。测试覆盖宽参数、错误方法引用、重用临时变量和绕过检查等情况。
+
+启动流程在四次重编中自动接入五份动态定义，总数从 104 增至 109。578 项单元测试、14 项 Windows 原生集成测试和启动器自检通过。原版客户端已生成汇编的有代码方法仍为 68,224 / 71,190，客户端及其依赖仍有 2,203 个未解析符号。
+
+单独跟踪计时器初始化时，十次都观察到 `checkReceiver`、`RuntimeImpl.getStartTime` 和接口调用正常返回。三次额外跟踪均定位到同一缺口。JDK 通过方法句柄调用的 `ValueConversions.boxLong(long)` 没有进入编译目标表，日志策略的 `initStartTime` 尚未返回。无账号 `Main` 依旧停在必填参数检查，尚未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

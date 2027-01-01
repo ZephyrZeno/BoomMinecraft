@@ -165,6 +165,51 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
         };
         (handle, get, save, load, cast, args, call, ret)
     };
+    // Some interface forms run DirectMethodHandle.checkReceiver before
+    // invoking the selected member. The checked object occupies a separate
+    // local after the MemberName, even when the return value is category two.
+    let checked = link == "linkToInterface" && args.len() != sig.parameters.len() - 1;
+    let (args, first) = if checked {
+        let [
+            this,
+            direct,
+            dup,
+            narrow,
+            receiver,
+            check,
+            store,
+            reload,
+            tail @ ..,
+        ] = args
+        else {
+            anyhow::bail!("Incomplete interface receiver check")
+        };
+        let direct_type = "java/lang/invoke/DirectMethodHandle";
+        ensure!(
+            usize::from(code.max_locals) > slots + 1
+                && local(this, 0x19, 0x2a, 0)
+                && direct.opcode == 0xc0
+                && class
+                    .constant_class(direct.constant().context("Missing direct handle cast")?)?
+                    == direct_type
+                && dup.opcode == 0x59
+                && local(narrow, 0x3a, 0x4b, 0)
+                && local(receiver, 0x19, 0x2a, 1)
+                && check.opcode == 0xb6
+                && class.method_reference(check.constant().context("Missing receiver check")?)?
+                    == (
+                        direct_type.into(),
+                        "checkReceiver".into(),
+                        "(Ljava/lang/Object;)Ljava/lang/Object;".into()
+                    )
+                && local(store, 0x3a, 0x4b, slots + 1)
+                && local(reload, 0x19, 0x2a, slots + 1),
+            "Invalid interface receiver check"
+        );
+        (tail, 2)
+    } else {
+        (args, 1)
+    };
     let bound = class.name == BMH;
     let (invocation, target_type) = if receiver_type.is_some() {
         (0xb6, HANDLE)
@@ -176,7 +221,7 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
         local(handle, 0x19, 0x2a, 0)
             && get.opcode == lookup
             && local(save, 0x3a, 0x4b, slots)
-            && args.len() + 1 == sig.parameters.len()
+            && args.len() + first == sig.parameters.len()
             && local(load, 0x19, 0x2a, slots)
             && cast.opcode == 0xc0
             && class.constant_class(cast.constant().context("Missing target cast")?)?
@@ -223,8 +268,8 @@ fn forwarding_form(class: &ClassFile) -> Result<()> {
             _ => anyhow::bail!("Non-basic forwarding type"),
         })
     };
-    let mut index = 1;
-    for (op, ty) in args.iter().zip(&sig.parameters[1..]) {
+    let mut index = first;
+    for (op, ty) in args.iter().zip(&sig.parameters[first..]) {
         let k = kind(ty)?;
         ensure!(
             local(op, 0x15 + k, 0x1a + 4 * k, index),
@@ -1225,6 +1270,13 @@ pub(super) mod tests {
             35,
         ]);
         bytes[9] = 37;
+        if name == "invokeInterface" {
+            // The checked receiver and member lookup have the same descriptor.
+            extra.extend([1, 0, 13]);
+            extra.extend(b"checkReceiver");
+            extra.extend([12, 0, 37, 0, 25, 10, 0, 30, 0, 38]);
+            bytes[9] = 40;
+        }
         let i = pos + extra.len() + 20 + 10;
         bytes.splice(pos..pos, extra);
         let len = body.len() as u16;
@@ -1417,6 +1469,97 @@ pub(super) mod tests {
             bad.push(form(&mutated));
         }
         for bytes in bad {
+            ClassFile::parse(&bytes)?;
+            assert!(parse(&bytes).is_err());
+            assert!(
+                !Pending::default()
+                    .observe(
+                        &trailer(0, 0, &bytes),
+                        &Plan::default(),
+                        &Sources::default(),
+                        true
+                    )?
+                    .queued
+            );
+        }
+        Ok(())
+    }
+
+    const GUARDED: &[u8] = &[
+        0x2a, 0xb8, 0, 34, 0x4d, 0x2a, 0xc0, 0, 30, 0x59, 0x4b, 0x2b, 0xb6, 0, 39, 0x4e, 0x2d,
+        0x2c, 0xc0, 0, 31, 0xb8, 0, 36, 0xad,
+    ];
+
+    fn interface_fixture(args: &str, locals: u16, body: &[u8]) -> Vec<u8> {
+        method_fixture(
+            "invokeInterface",
+            &format!("(Ljava/lang/Object;Ljava/lang/Object;{args})J"),
+            [
+                "java/lang/invoke/DirectMethodHandle",
+                "internalMemberName",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                "java/lang/invoke/MemberName",
+                "java/lang/invoke/MethodHandle",
+                "linkToInterface",
+                &format!("(Ljava/lang/Object;{args}Ljava/lang/invoke/MemberName;)J"),
+            ],
+            locals,
+            body,
+        )
+    }
+
+    #[test]
+    fn interface_forms_preserve_checked_receiver_and_wide_forwarding() -> Result<()> {
+        let mut wide = GUARDED[..4].to_vec();
+        wide.extend([0x3a, 6]);
+        wide.extend(&GUARDED[5..15]);
+        wide.extend([0x3a, 7, 0x19, 7, 0x20, 0x18, 4, 0x19, 6]);
+        wide.extend(&GUARDED[18..]);
+        for (sig, locals, body) in [("", 4, GUARDED), ("JD", 8, &wide[..])] {
+            let bytes = interface_fixture(sig, locals, body);
+            let mut class = parse(&bytes)?;
+            class.rebind_hidden_self(&alias(3))?;
+            assert_eq!(class.methods[0].code.as_ref().unwrap().bytes, body);
+            assert_eq!(class.method_reference(39)?.1, "checkReceiver");
+            let mut pending = Pending::default();
+            assert!(
+                pending
+                    .observe(
+                        &trailer(0, 0, &bytes),
+                        &Plan::default(),
+                        &Sources::default(),
+                        true
+                    )?
+                    .queued
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interface_forms_reject_changed_receiver_and_temporary_aliases() -> Result<()> {
+        let mut invalid = vec![interface_fixture("", 3, GUARDED)];
+        for (i, byte) in [
+            (4, 0x4e),
+            (5, 0x2b),
+            (8, 31),
+            (9, 0x5a),
+            (10, 0x4c),
+            (11, 0x2a),
+            (12, 0xb8),
+            (14, 34),
+            (15, 0x4d),
+            (16, 0x2b),
+            (17, 0x2d),
+            (20, 30),
+            (23, 39),
+            (24, 0xb0),
+        ] {
+            let mut body = GUARDED.to_vec();
+            body[i] = byte;
+            invalid.push(interface_fixture("", 4, &body));
+        }
+        for bytes in invalid {
             ClassFile::parse(&bytes)?;
             assert!(parse(&bytes).is_err());
             assert!(
