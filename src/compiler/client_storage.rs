@@ -3,13 +3,16 @@
 //! client_graph uses the previous pass's in-memory digests separately.
 use crate::jdk;
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub(super) struct SharedFiles {
     previous: PathBuf,
     stage: tempfile::TempDir,
+    objects: OnceLock<BTreeMap<u64, Vec<PathBuf>>>,
 }
 
 // An interrupted build can leave usable data without a receipt. Never
@@ -51,6 +54,7 @@ impl SharedFiles {
         let previous = previous_code(cache, entry)?;
         Some(Self {
             previous,
+            objects: OnceLock::new(),
             stage: tempfile::Builder::new()
                 .prefix("share-")
                 .tempdir_in(code)
@@ -64,23 +68,76 @@ impl SharedFiles {
         Some(shared)
     }
 
-    // Called exclusively on fresh files inside the private generation.
-    // Make the link first so validation and publication refer to the same
-    // file. Failed comparisons leave the new artifact untouched.
+    // An earlier pack can have the same machine code at a different
+    // position. Length only narrows the search. Always compare the fresh
+    // COFF before sharing and keep the new position-specific source ZIP.
+    fn dependency(path: &Path) -> bool {
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|n| n.strip_prefix("deps-")?.strip_suffix(".obj"))
+            .is_some_and(|i| {
+                !i.is_empty() && i.len() <= 10 && i.bytes().all(|b| b.is_ascii_digit())
+            })
+    }
+    fn objects_by_size(&self) -> BTreeMap<u64, Vec<PathBuf>> {
+        let mut objects = BTreeMap::<_, Vec<_>>::new();
+        if let Ok(entries) = fs::read_dir(&self.previous) {
+            for entry in entries.flatten() {
+                let old = entry.path();
+                if Self::dependency(&old)
+                    && let Ok(metadata) = entry.metadata()
+                    && metadata.is_file()
+                    && metadata.len() > 0
+                {
+                    objects.entry(metadata.len()).or_default().push(old);
+                }
+            }
+        }
+        objects
+    }
+
     pub(super) fn share(&self, fresh: &Path) -> bool {
         let Some(name) = fresh.file_name() else {
             return false;
         };
         let old = self.previous.join(name);
+        if self.share_from(fresh, &old) {
+            return true;
+        }
+        if !Self::dependency(fresh) {
+            return false;
+        }
+        let Ok(meta) = fs::metadata(fresh) else {
+            return false;
+        };
+        self.objects
+            .get_or_init(|| self.objects_by_size())
+            .get(&meta.len())
+            .is_some_and(|paths| {
+                paths
+                    .iter()
+                    .filter(|p| **p != old)
+                    .take(8)
+                    .any(|p| self.share_from(fresh, p))
+            })
+    }
+
+    // Called exclusively on fresh files inside the private generation.
+    // Make the link first so validation and publication refer to the same
+    // file. Failed comparisons leave the new artifact untouched.
+    fn share_from(&self, fresh: &Path, old: &Path) -> bool {
+        let Some(name) = fresh.file_name() else {
+            return false;
+        };
         let temp = self.stage.path().join(name);
         let eligible = || -> std::io::Result<bool> {
             let a = fs::metadata(fresh)?;
-            let b = fs::metadata(&old)?;
+            let b = fs::metadata(old)?;
             Ok(a.is_file() && b.is_file() && a.len() > 0 && a.len() == b.len())
         };
-        if jdk::plain_chain(&old).is_err()
+        if jdk::plain_chain(old).is_err()
             || !matches!(eligible(), Ok(true))
-            || fs::hard_link(&old, &temp).is_err()
+            || fs::hard_link(old, &temp).is_err()
         {
             return false;
         }
@@ -218,6 +275,40 @@ mod tests {
     }
 
     #[test]
+    fn shifted_object_requires_full_equivalence_and_never_relabels_its_zip() -> std::io::Result<()>
+    {
+        let d = tempfile::tempdir()?;
+        let old = d.path().join("old");
+        fs::create_dir(&old)?;
+        let a = coff("123abc", "def456");
+        let b = coff("987XYZ", "Tuv456");
+        let mut changed = b.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(old.join("deps-8.obj"), &a)?;
+        fs::write(old.join("deps-0.obj"), &changed)?;
+        fs::write(old.join("deps-8.zip"), b"old source")?;
+        let s = SharedFiles {
+            previous: old,
+            objects: OnceLock::new(),
+            stage: tempfile::tempdir_in(d.path())?,
+        };
+        let fresh = d.path().join("deps-0.obj");
+        fs::write(&fresh, &b)?;
+        assert!(s.share(&fresh));
+        assert_eq!(fs::read(&fresh)?, a);
+        let wrong = d.path().join("deps-1.obj");
+        changed[62] ^= 1;
+        fs::write(&wrong, &changed)?;
+        assert!(!s.share(&wrong));
+        assert_eq!(fs::read(wrong)?, changed);
+        let zip = fresh.with_extension("zip");
+        fs::write(&zip, b"old source")?;
+        assert!(!s.share(&zip));
+        assert!(!SharedFiles::dependency(Path::new("deps-x.obj")));
+        Ok(())
+    }
+
+    #[test]
     fn mismatched_sources_stay_private() -> std::io::Result<()> {
         let d = tempfile::tempdir()?;
         let old = d.path().join("old");
@@ -227,6 +318,7 @@ mod tests {
         fs::write(&fresh, b"new")?;
         let s = SharedFiles {
             previous: old.clone(),
+            objects: OnceLock::new(),
             stage: tempfile::tempdir_in(d.path())?,
         };
         assert!(!s.share(&fresh));

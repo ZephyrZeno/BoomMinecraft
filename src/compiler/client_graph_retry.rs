@@ -74,13 +74,32 @@ pub(super) struct Proof {
 
 #[derive(Default)]
 pub(super) struct Replay {
-    waves: std::vec::IntoIter<Wave>,
+    waves: BTreeMap<usize, (usize, Wave)>,
     checked: Ids,
     pub methods: usize,
     pub count: usize,
 }
 
 impl Replay {
+    fn index(waves: Vec<Wave>) -> Result<Self> {
+        let mut replay = Self::default();
+        let mut first = 0;
+        for wave in waves {
+            let id = wave
+                .methods
+                .first()
+                .context("Empty verified dependency wave")?
+                .id;
+            let count = wave.objects.len();
+            ensure!(
+                replay.waves.insert(id, (first, wave)).is_none(),
+                "Duplicate dependency wave"
+            );
+            first += count;
+        }
+        Ok(replay)
+    }
+
     pub(super) fn checked_classes(&self) -> usize {
         self.checked.len()
     }
@@ -102,10 +121,7 @@ impl Replay {
                     && !graph.game_executed,
                 "Wrong retry dependency graph"
             );
-            return Ok(Self {
-                waves: graph.waves.into_iter(),
-                ..Self::default()
-            });
+            return Self::index(graph.waves);
         }
         Ok(Self::default())
     }
@@ -127,21 +143,20 @@ impl Replay {
             && prior.volatile.range(first..end).next().is_none()
     }
 
-    // The current graph decides what the next wave needs. Consume exactly
-    // one old wave per newly computed frontier. A local miss (for example
-    // new hidden methods) does not disqualify independent later waves.
+    // Earlier waves may insert, split or move entire packs. Use the first
+    // required method to find the old range, then check the complete wave
+    // against today's frontier and the old in-memory pack identities.
     fn candidate(
         &mut self,
         base: usize,
-        first: usize,
         prior: Option<&RetryPacks>,
         needed: &Ids,
-    ) -> Result<Option<Wave>> {
-        let Some(wave) = self.waves.next() else {
+    ) -> Result<Option<(usize, Wave)>> {
+        let Some((first, wave)) = needed.first().and_then(|m| self.waves.remove(m)) else {
             return Ok(None);
         };
         let prior = prior.context("Missing translation retry")?;
-        Ok(Self::matches(&wave, needed, base, first, prior).then_some(wave))
+        Ok(Self::matches(&wave, needed, base, first, prior).then_some((first, wave)))
     }
 
     // A rejected class may occur again after the fallback translation.
@@ -168,13 +183,9 @@ impl Replay {
         session: &ReplaySession<'_>,
         archives: &ClassArchives,
         needed: &Ids,
-    ) -> Result<Option<Wave>> {
-        let Some(wave) = self.candidate(
-            scope.first_hidden,
-            packs.next,
-            packs.previous.as_ref(),
-            needed,
-        )?
+    ) -> Result<Option<(usize, Wave)>> {
+        let Some((first, wave)) =
+            self.candidate(scope.first_hidden, packs.previous.as_ref(), needed)?
         else {
             return Ok(None);
         };
@@ -207,14 +218,15 @@ impl Replay {
         }
         self.count += 1;
         self.methods += wave.methods.len();
-        Ok(Some(wave))
+        Ok(Some((first, wave)))
     }
 }
 
 impl Packs<'_> {
     pub(super) fn restore_wave(
         &mut self,
-        wave: &Wave,
+        from: usize,
+        wave: &mut Wave,
         state: &mut LinkInputs,
         refs: &mut Names,
         sites: &mut crate::compiler::client_metadata::Sites,
@@ -224,15 +236,20 @@ impl Packs<'_> {
             "Unfinished pack on translation retry"
         );
         let previous = self.previous.as_ref().context("No verified client wave")?;
-        for pack in &wave.objects {
+        ensure!(
+            previous.packs.get(from..from + wave.objects.len()) == Some(wave.objects.as_slice()),
+            "Changed retry wave"
+        );
+        for (offset, pack) in wave.objects.iter_mut().enumerate() {
             let obj = self.dir.join(format!("deps-{}.obj", self.next));
-            let bytes = previous.restore(&obj, &pack.object)?;
-            previous.restore(&obj.with_extension("zip"), &pack.source_archive)?;
+            let (bytes, archive) = previous.restore_pair(from + offset, self.dir, self.next)?;
+            pack.source_archive = archive;
             refs.extend(state.add(&bytes, &pack.members)?);
             fs::write(
                 obj.with_extension("log"),
                 "Verified client translation retry hit.\n",
             )?;
+            self.reordered += usize::from(from + offset != self.next);
             self.next += 1;
             self.reused += 1;
         }
@@ -367,10 +384,7 @@ mod tests {
         old.volatile.insert(3);
         let mut waves: Vec<_> = (7..13).map(make).collect();
         waves[1].methods[0].class_id = 20;
-        let mut replay = Replay {
-            waves: waves.into_iter(),
-            ..Default::default()
-        };
+        let mut replay = Replay::index(waves)?;
         // Hidden class, different frontier and volatile object each require
         // fresh translation. The next exact frontier can still be restored.
         for (i, id, reuse) in [
@@ -380,21 +394,24 @@ mod tests {
             (3, 10, false),
             (4, 11, true),
         ] {
-            let hit = replay.candidate(20, i, Some(&old), &Ids::from([id]))?;
+            let hit = replay.candidate(20, Some(&old), &Ids::from([id]))?;
             assert_eq!(hit.is_some(), reuse);
-            if let Some(row) = hit {
+            if let Some((from, row)) = hit {
+                assert_eq!(from, i);
                 assert_eq!(row.methods[0].id, id);
                 assert_eq!(row.objects[0], old.packs[i]);
             }
         }
+        // A new frontier didn't consume the previous range. Both out-of-order
+        // and shifted ranges can be found exactly once.
+        for (id, from) in [(12, 5), (9, 2)] {
+            let (source, row) = replay.candidate(20, Some(&old), &Ids::from([id]))?.unwrap();
+            assert_eq!(source, from);
+            assert_eq!(row.objects[0], old.packs[from]);
+        }
         assert!(
             replay
-                .candidate(20, 4, Some(&old), &Ids::from([12]))?
-                .is_none()
-        );
-        assert!(
-            replay
-                .candidate(20, 5, Some(&old), &Ids::from([12]))?
+                .candidate(20, Some(&old), &Ids::from([12]))?
                 .is_none()
         );
         Ok(())
@@ -455,6 +472,62 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn indexed_replay_never_guesses_an_empty_or_duplicate_wave() {
+        assert!(Replay::index(vec![Wave::default()]).is_err());
+        assert!(Replay::index(vec![wave(), wave()]).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shifted_wave_validates_old_bytes_before_publishing_new_indices() -> Result<()> {
+        use crate::compiler::client_metadata::Sites;
+        for corrupt in [None, Some("obj"), Some("zip")] {
+            let old = tempfile::tempdir()?;
+            let new = tempfile::tempdir()?;
+            let mut first = Packs::new(old.path(), 1, None)?;
+            let mut row = Wave {
+                methods: vec![method(7)],
+                ..Default::default()
+            };
+            first.submit(
+                super::super::tests::pack_input(7),
+                &mut row,
+                &mut LinkInputs::default(),
+                &mut Names::new(),
+            )?;
+            let prior = first.snapshot(vec![serde_json::from_slice(&serde_json::to_vec(&row)?)?]);
+            if let Some(ext) = corrupt {
+                let f = old.path().join(format!("deps-0.{ext}"));
+                let mut bytes = fs::read(&f)?;
+                bytes[0] ^= 1;
+                fs::write(&f, bytes)?;
+            }
+            let mut packs = Packs::new(new.path(), 1, Some(prior))?;
+            let mut state = LinkInputs::default();
+            let mut refs = Names::new();
+            packs.submit(
+                super::super::tests::pack_input(1),
+                &mut Wave::default(),
+                &mut state,
+                &mut refs,
+            )?;
+            let result =
+                packs.restore_wave(0, &mut row, &mut state, &mut refs, &mut Sites::default());
+            if corrupt.is_some() {
+                assert!(result.is_err() && !state.defines("boom_m7_body"));
+                assert_eq!((packs.next, packs.reused, packs.reordered), (1, 0, 0));
+                assert_eq!(refs, Names::from(["boom_m101".into()]));
+            } else {
+                result?;
+                verify_source(new.path(), 1, &row.objects[0])?;
+                assert_eq!((packs.next, packs.reused, packs.reordered), (2, 1, 1));
+                assert_eq!(refs, Names::from(["boom_m101".into(), "boom_m107".into()]));
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
     fn restored_coff_rebuilds_the_frontier_and_rejects_changed_files() -> Result<()> {
@@ -484,7 +557,8 @@ mod tests {
             let mut retry = Packs::new(dest.path(), 1, Some(old))?;
             let mut state = LinkInputs::default();
             let mut next = Names::new();
-            let result = retry.restore_wave(&row, &mut state, &mut next, &mut Sites::default());
+            let result =
+                retry.restore_wave(0, &mut row, &mut state, &mut next, &mut Sites::default());
             if corrupt.is_some() {
                 assert!(result.is_err() && next.is_empty() && state.defined.is_empty());
                 assert_eq!(retry.next, 0);

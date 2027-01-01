@@ -378,6 +378,15 @@ pub(super) fn verify_archive(
     name: &str,
     source: &FileDigest,
 ) -> Result<()> {
+    read_archive(path, archive, name, source).map(drop)
+}
+
+fn read_archive(
+    path: &Path,
+    archive: &FileDigest,
+    name: &str,
+    source: &FileDigest,
+) -> Result<Vec<u8>> {
     let bytes = checked(path, archive)?;
     let mut zip = ZipArchive::new(Cursor::new(bytes))?;
     ensure!(zip.len() == 1, "Unexpected dependency source count");
@@ -396,7 +405,7 @@ pub(super) fn verify_archive(
         files::digest_bytes(&text) == *source,
         "Changed dependency assembly"
     );
-    Ok(())
+    Ok(text)
 }
 
 // Keep only a few independent MASM inputs in memory. A graph wave can
@@ -413,7 +422,7 @@ struct Assembled {
     assembly: FileDigest,
     archive: FileDigest,
     object: Vec<u8>,
-    reused: bool,
+    restored_from: Option<usize>,
     self_contained: bool,
 }
 
@@ -455,8 +464,11 @@ fn retry_self_contained(module: &str) -> bool {
 }
 
 impl RetryPacks {
-    fn restore(&self, to: &Path, digest: &FileDigest) -> Result<Vec<u8>> {
-        let from = self.dir.join(to.file_name().context("Missing pack name")?);
+    fn restore(&self, from_index: usize, to: &Path, digest: &FileDigest) -> Result<Vec<u8>> {
+        let from = self
+            .dir
+            .join(format!("deps-{from_index}"))
+            .with_extension(to.extension().context("Missing pack extension")?);
         jdk::plain_chain(&from)?;
         ensure!(!to.try_exists()?, "Occupied client retry output");
         if fs::hard_link(&from, to).is_err() {
@@ -466,12 +478,45 @@ impl RetryPacks {
         }
         checked(to, digest)
     }
+
+    // Objects are position independent. The ZIP member is named for its
+    // current output position and must still pass verify_source on replay.
+    fn restore_pair(&self, from: usize, dir: &Path, to: usize) -> Result<(Vec<u8>, FileDigest)> {
+        let pack = self.packs.get(from).context("Missing retry pack")?;
+        ensure!(
+            !self.volatile.contains(&from),
+            "Cannot restore volatile assembly"
+        );
+        let obj = dir.join(format!("deps-{to}.obj"));
+        let bytes = self.restore(from, &obj, &pack.object)?;
+        let archive = if from == to {
+            self.restore(from, &obj.with_extension("zip"), &pack.source_archive)?;
+            pack.source_archive.clone()
+        } else {
+            let old = self.dir.join(format!("deps-{from}.zip"));
+            jdk::plain_chain(&old)?;
+            ensure!(
+                !obj.with_extension("zip").try_exists()?,
+                "Occupied client retry source"
+            );
+            let text = read_archive(
+                &old,
+                &pack.source_archive,
+                &format!("deps-{from}.asm"),
+                &pack.assembly,
+            )?;
+            archive_source(dir, to, &text)?
+        };
+        Ok((bytes, archive))
+    }
 }
 
 struct Packs<'a> {
     assembler: String,
     previous: Option<RetryPacks>,
+    previous_by_method: BTreeMap<usize, usize>,
     reused: usize,
+    reordered: usize,
     volatile: Ids,
     dir: &'a Path,
     next: usize,
@@ -485,10 +530,25 @@ impl<'a> Packs<'a> {
     fn new(dir: &'a Path, jobs: usize, previous: Option<RetryPacks>) -> Result<Self> {
         let ml = crate::tools::msvc_command("ml64.exe")?;
         let assembler = files::digest(Path::new(ml.get_program()))?.sha256;
+        let previous = previous.filter(|old| old.assembler == assembler && old.dir != dir);
+        // Within a launch, a method belongs to exactly one pack. Its first
+        // member is a lookup hint only. Check the whole set and MASM digest.
+        let mut previous_by_method = BTreeMap::new();
+        if let Some(old) = &previous {
+            for (i, p) in old.packs.iter().enumerate() {
+                let first = *p.members.first().context("Empty retry pack")?;
+                ensure!(
+                    previous_by_method.insert(first, i).is_none(),
+                    "Repeated retry method"
+                );
+            }
+        }
         Ok(Self {
-            previous: previous.filter(|old| old.assembler == assembler && old.dir != dir),
+            previous,
+            previous_by_method,
             assembler,
             reused: 0,
+            reordered: 0,
             volatile: Ids::new(),
             dir,
             next: 0,
@@ -516,22 +576,24 @@ impl<'a> Packs<'a> {
         let assembly = files::digest_bytes(module.as_bytes());
         let self_contained = retry_self_contained(&module);
         if let Some(previous) = &self.previous
-            && let Some(pack) = previous.packs.get(index)
+            && let Some(first) = source.members.first()
+            && let Some(&from) = self.previous_by_method.get(first)
+            && !previous.volatile.contains(&from)
+            && let Some(pack) = previous.packs.get(from)
             && pack.members == source.members
             && pack.assembly == assembly
             && self_contained
         {
-            let object = previous.restore(&obj, &pack.object)?;
-            previous.restore(&obj.with_extension("zip"), &pack.source_archive)?;
+            let (object, archive) = previous.restore_pair(from, dir, index)?;
             fs::write(
                 obj.with_extension("log"),
                 "Verified client dependency retry hit.\n",
             )?;
             return Ok(Assembled {
                 assembly,
-                archive: pack.source_archive.clone(),
+                archive,
                 object,
-                reused: true,
+                restored_from: Some(from),
                 self_contained,
             });
         }
@@ -558,7 +620,7 @@ impl<'a> Packs<'a> {
             assembly,
             archive: source_archive,
             object: fs::read(obj)?,
-            reused: false,
+            restored_from: None,
             self_contained,
         })
     }
@@ -592,7 +654,10 @@ impl<'a> Packs<'a> {
         for (source, output) in self.pending.drain(..).zip(ready) {
             // Re-read exports and imports even when ml64 was skipped.
             refs.extend(state.add(&output.object, &source.members)?);
-            self.reused += usize::from(output.reused);
+            if let Some(from) = output.restored_from {
+                self.reused += 1;
+                self.reordered += usize::from(from != self.next);
+            }
             if !output.self_contained {
                 self.volatile.insert(self.next);
             }
@@ -849,8 +914,8 @@ pub(super) fn build(
             break;
         }
         refs.clear();
-        if let Some(wave) = replay.take(&scope, &packs, session, &archives, &needed)? {
-            packs.restore_wave(&wave, &mut state, &mut refs, sites)?;
+        if let Some((from, mut wave)) = replay.take(&scope, &packs, session, &archives, &needed)? {
+            packs.restore_wave(from, &mut wave, &mut state, &mut refs, sites)?;
             graph.waves.push(wave);
             continue;
         }
@@ -907,8 +972,8 @@ pub(super) fn build(
     let digest = write_graph(dir, &graph)?;
     if packs.previous.is_some() {
         eprintln!(
-            "BoomAOT: reused {} of {} verified dependency packs on retry",
-            packs.reused, packs.next
+            "BoomAOT: reused {} of {} verified dependency packs on retry ({} reordered)",
+            packs.reused, packs.next, packs.reordered
         );
     }
     if replay.count > 0 {
@@ -1376,6 +1441,44 @@ mod tests {
                 next.assembler.clear();
             }
             prior = Some(next);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reordered_packs_rebuild_source_names_and_recheck_method_sets() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut previous = None;
+        for (pass, order) in [[1, 2, 3, 4], [4, 1, 3, 2], [1, 2, 3, 4]]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = root.path().join(pass.to_string());
+            fs::create_dir(&dir)?;
+            let mut packs = Packs::new(&dir, 3, previous.take())?;
+            let mut wave = Wave::default();
+            let mut state = LinkInputs::default();
+            let mut refs = Names::new();
+            for id in order {
+                let mut src = pack_input(id);
+                if id == 2 && pass == 1 {
+                    src.body = src.body.replace("boom_m102", "boom_m602");
+                }
+                packs.submit(src, &mut wave, &mut state, &mut refs)?;
+            }
+            packs.flush(&mut wave, &mut state, &mut refs)?;
+            assert_eq!(
+                (packs.reused, packs.reordered),
+                if pass == 0 { (0, 0) } else { (3, 2) }
+            );
+            assert!(refs.contains(if pass == 1 { "boom_m602" } else { "boom_m102" }));
+            for (i, p) in wave.objects.iter().enumerate() {
+                assert_eq!(p.members, Ids::from([order[i]]));
+                verify_source(&dir, i, p)?;
+                assert!(state.defines(&format!("boom_m{}_body", order[i])));
+            }
+            previous = Some(packs.snapshot(vec![wave]));
         }
         Ok(())
     }
