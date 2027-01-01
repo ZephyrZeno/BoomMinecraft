@@ -89,15 +89,15 @@ const SPECS: [Spec; 6] = [
         0,
     ),
 ];
-const BOXES: [&str; 8] = [
-    "Boolean",
-    "Byte",
-    "Character",
-    "Short",
-    "Integer",
-    "Long",
-    "Float",
-    "Double",
+pub(super) const BOXES: [&str; 8] = [
+    "java/lang/Boolean",
+    "java/lang/Byte",
+    "java/lang/Character",
+    "java/lang/Short",
+    "java/lang/Integer",
+    "java/lang/Long",
+    "java/lang/Float",
+    "java/lang/Double",
 ];
 const PAGE: usize = 4096;
 
@@ -437,9 +437,7 @@ fn runtime(session: &ReplaySession<'_>, h: &Header, methods: &[Method]) -> Resul
         ".const\nALIGN 8\nPUBLIC boom_client_ctor_boxes\nboom_client_ctor_boxes LABEL QWORD\n",
     );
     for (index, owner) in BOXES.iter().enumerate() {
-        let id = session
-            .catalog()
-            .lookup("bootstrap", &format!("java/lang/{owner}"))?;
+        let id = session.catalog().lookup("bootstrap", owner)?;
         let at = offset(session, id, "value", PRIMITIVES[index])?;
         writeln!(body, " QWORD OFFSET boom_t{id}\n DWORD {at},0")?;
     }

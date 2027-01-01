@@ -23,6 +23,7 @@ pub fn run(entry: &str, source: &str) -> Result<()> {
                 "/out:init.exe",
                 "init.obj",
                 "kernel32.lib",
+                "synchronization.lib",
             ][..],
         ),
     ] {

@@ -295,7 +295,7 @@ impl Services {
             .into_iter()
             .map(|s| s.owner)
             .chain(client_handles::SUPPORT)
-            .chain(client_arrays::SUPPORT)
+            .chain(client_arrays::support())
             .chain(client_phase2::SUPPORT)
             .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
@@ -424,7 +424,7 @@ impl Services {
             .iter()
             .map(|s| s.owner)
             .chain(client_handles::SUPPORT)
-            .chain(client_arrays::SUPPORT)
+            .chain(client_arrays::support())
             .chain(client_phase2::SUPPORT)
             .chain(super::client_nio::support())
             .chain(client_clone::SUPPORT)
@@ -680,7 +680,21 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 230);
+        assert_eq!(specs.len(), 235);
+        for (name, descriptor, operation) in [
+            ("getLength", "(Ljava/lang/Object;)I", 2),
+            ("get", "(Ljava/lang/Object;I)Ljava/lang/Object;", 3),
+            ("getShort", "(Ljava/lang/Object;I)S", 4),
+            ("getInt", "(Ljava/lang/Object;I)I", 5),
+            ("getLong", "(Ljava/lang/Object;I)J", 6),
+        ] {
+            assert!(specs.iter().any(|s| s.group == client_arrays::GROUP
+                && s.owner == "java/lang/reflect/Array"
+                && s.name == name
+                && s.descriptor == descriptor
+                && s.access == 0x109
+                && s.operation == Some(operation)));
+        }
         for (owner, name, desc, access, op) in super::super::client_class_attributes::SPECS {
             assert!(specs.iter().any(|s| s.group == client_reflection::GROUP
                 && s.owner == owner

@@ -10,7 +10,7 @@ use super::{
     client_graph::{self, LinkInputs},
     client_metadata::{self, Group},
     client_process::java,
-    client_reflection::{Spec, member, words},
+    client_reflection::{BOXES, Spec, member, words},
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -25,13 +25,18 @@ use std::{
 pub(super) const GROUP: &str = "reflection-arrays";
 const OWNER: &str = "java/lang/reflect/Array";
 const THROWABLE: &str = "java/lang/Throwable";
-const ERRORS: [&str; 3] = [
+const ERRORS: [&str; 4] = [
     "java/lang/NullPointerException",
     "java/lang/NegativeArraySizeException",
     "java/lang/IllegalArgumentException",
+    "java/lang/ArrayIndexOutOfBoundsException",
 ];
-pub(super) const SUPPORT: [&str; 4] = [THROWABLE, ERRORS[0], ERRORS[1], ERRORS[2]];
-pub(super) const SPECS: [Spec; 2] = [
+pub(super) fn support() -> impl Iterator<Item = &'static str> {
+    std::iter::once(THROWABLE).chain(ERRORS).chain(BOXES)
+}
+
+// The argument vector uses one 64-bit slot per Java value, including long.
+pub(super) const SPECS: [Spec; 7] = [
     (
         OWNER,
         "newArray",
@@ -46,7 +51,25 @@ pub(super) const SPECS: [Spec; 2] = [
         0x10a,
         1,
     ),
+    (OWNER, "getLength", "(Ljava/lang/Object;)I", 0x109, 2),
+    (
+        OWNER,
+        "get",
+        "(Ljava/lang/Object;I)Ljava/lang/Object;",
+        0x109,
+        3,
+    ),
+    (OWNER, "getShort", "(Ljava/lang/Object;I)S", 0x109, 4),
+    (OWNER, "getInt", "(Ljava/lang/Object;I)I", 0x109, 5),
+    (OWNER, "getLong", "(Ljava/lang/Object;I)J", 0x109, 6),
 ];
+
+fn boxes() -> impl Iterator<Item = (&'static str, String)> {
+    BOXES
+        .into_iter()
+        .zip(batch_metadata::PRIMITIVES)
+        .map(|(owner, prim)| (owner, format!("({prim})L{owner};")))
+}
 const COMPONENTS: &str = "boom_client_array_components";
 const SERVICE: &str = "boom_client_array_create";
 const MASK: u32 = 0xffffff;
@@ -138,6 +161,11 @@ pub(super) fn build(
             " QWORD OFFSET boom_class{id},OFFSET boom_layout{id},OFFSET boom_m{init}"
         )?;
     }
+    body.push_str("car_boxes LABEL QWORD\n");
+    for (owner, desc) in boxes() {
+        let (_, id) = member(c, owner, "valueOf", &desc, 9)?;
+        writeln!(body, " QWORD OFFSET boom_m{id}")?;
+    }
     body.push_str(
         &include_str!("../../native/kernels/client_arrays.asm.inc")
             .replace("@CAPACITY@", &types.type_capacity.to_string())
@@ -196,6 +224,18 @@ pub(super) fn verify(
         exports.insert(format!("boom_m{}", m.id));
         exports.insert(format!("boom_m{}_native", m.id));
     }
+    for (owner, desc) in boxes() {
+        let method = owners[owner]
+            .methods
+            .iter()
+            .find(|m| m.name == "valueOf" && m.descriptor == desc && m.access == 9)
+            .context("Missing array boxing method")?;
+        ensure!(
+            link.defines(&format!("boom_m{}_body", method.id)),
+            "Missing array boxing body for {owner}"
+        );
+        imports.insert(format!("boom_m{}", method.id));
+    }
     for name in ERRORS {
         let h = &owners[name];
         let ctor = h
@@ -213,7 +253,7 @@ pub(super) fn verify(
     }
     ensure!(
         imports.iter().all(|s| link.defines(s)),
-        "Incomplete reflective allocation metadata"
+        "Incomplete reflective array metadata"
     );
     imports.extend(
         [
@@ -232,7 +272,7 @@ pub(super) fn verify(
     );
     ensure!(
         units == 2 && *defs == exports && *refs == imports,
-        "Unexpected reflective allocation symbols"
+        "Unexpected reflective array symbols"
     );
     Ok(())
 }
