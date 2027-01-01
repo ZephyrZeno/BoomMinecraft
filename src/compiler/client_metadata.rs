@@ -539,7 +539,10 @@ pub(super) fn build(
                 .catalog()
                 .nodes
                 .iter()
-                .filter(|n| super::client_injected::application_source(&n.origin.source_id))
+                .filter(|n| {
+                    super::client_injected::application_source(&n.origin.source_id)
+                        || n.origin.source_id == super::client_proxy::SOURCE
+                })
                 .map(|n| n.id),
         );
         needs
@@ -559,6 +562,7 @@ pub(super) fn build(
     let phase2 = super::client_phase2::declarations(session.catalog())?;
     let mut native_frames = BTreeMap::from([(caller.method, 0x109)]);
     native_frames.insert(super::client_hidden::native(session.catalog())?.1, 0x108);
+    native_frames.insert(super::client_proxy::native(session.catalog())?.1, 0x108);
     native_frames.extend(lookup_traces);
     let process_methods = super::client_process::trace_methods(session.catalog())?;
     for name in [

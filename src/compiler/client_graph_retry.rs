@@ -20,7 +20,7 @@ impl Scope {
         let slots = plan.forms.len();
         ensure!(
             catalog.nodes.len() == plan.base + slots
-                && catalog.methods == plan.first + slots * 2
+                && catalog.methods == plan.end()?
                 && universe.arrays.len() >= slots,
             "Invalid retry type range"
         );
@@ -115,6 +115,7 @@ impl Replay {
     fn mentions_hidden(data: &[u8]) -> bool {
         const MARKER: &[u8] = b"$$BoomHidden";
         data.windows(MARKER.len()).any(|s| s == MARKER)
+            || data.windows(b"jdk/proxy".len()).any(|s| s == b"jdk/proxy")
     }
 
     fn matches(wave: &Wave, needed: &Ids, base: usize, first: usize, prior: &RetryPacks) -> bool {

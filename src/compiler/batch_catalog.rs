@@ -444,6 +444,9 @@ impl Catalog {
             name: class.name.clone(),
         };
         use super::{client_hidden, client_injected, client_service_lambda as service};
+        if class.origin.source_id == super::client_proxy::SOURCE {
+            return self.append_proxy(class, key);
+        }
         let g = class
             .origin
             .generated
@@ -503,6 +506,63 @@ impl Catalog {
             "Invalid hidden class identity"
         );
         self.append_generated(class, key, self.root_object()?, interfaces, ancestors)
+    }
+
+    fn append_proxy(&mut self, class: &translation_ir::Class, key: ClassKey) -> Result<()> {
+        use super::client_proxy;
+        client_proxy::module(self, &class.origin)?;
+        ensure!(
+            self.nodes.len() < 100_000
+                && self.methods + class.methods.len() <= 1_000_000
+                && class.class_id == self.nodes.len()
+                && self.find(&key.loader, &key.name).is_none()
+                && class.origin.binary_name == key.name.replace('/', ".")
+                && class.access == 0x11
+                && class.superclass == client_proxy::PARENT
+                && !class.interfaces.is_empty()
+                && class.methods.len() == class.fields.len() + 3
+                && class
+                    .methods
+                    .iter()
+                    .enumerate()
+                    .all(|(i, m)| m.id == self.methods + i
+                        && m.body.is_some()
+                        && m.diagnostic.is_none()),
+            "Invalid generated proxy identity"
+        );
+        let parent = self.lookup(&key.loader, &class.superclass)?;
+        ensure!(
+            self.nodes[parent].origin.source_id == "jdk:java.base"
+                && self.nodes[parent].origin.generated.is_none(),
+            "Different Proxy superclass"
+        );
+        let mut ancestors = self.ancestors(parent)?.clone();
+        let mut interfaces = Vec::new();
+        let mut declared = BTreeSet::new();
+        for name in &class.interfaces {
+            let id = self.lookup(&key.loader, name)?;
+            ensure!(
+                self.nodes[id].access & 0x201 == 0x201 && self.nodes[id].origin.generated.is_none(),
+                "Expected public proxy interface"
+            );
+            interfaces.push(id);
+            declared.insert(id);
+            declared.extend(self.ancestors(id)?);
+        }
+        for m in class.methods.iter().filter(|m| m.access == 0x11) {
+            ensure!(
+                declared
+                    .iter()
+                    .chain([&self.root_object()?])
+                    .any(|&id| self.nodes[id].methods.iter().any(|d| d.name == m.name
+                        && d.descriptor == m.descriptor
+                        && d.access & 0x19 == 1)),
+                "Undeclared proxy method {}",
+                m.name
+            );
+        }
+        ancestors.extend(declared);
+        self.append_generated(class, key, parent, interfaces, ancestors)
     }
 
     fn append_generated(

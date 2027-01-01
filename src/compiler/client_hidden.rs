@@ -1,10 +1,10 @@
-//! AOT specialization for JDK hidden classes. Saved bytes are
-//! compilation candidates. Only defineClass0 can publish a Class at runtime.
+//! Ordered AOT candidates for JDK hidden classes and named proxies.
+//! Only a matching defineClass0 or defineClass1 can publish a Class at runtime.
 use super::{
     batch_catalog::Catalog,
     classfile::ClassFile,
     client_graph::LinkInputs,
-    client_injected as injected, client_lookup, client_natives,
+    client_injected as injected, client_lookup, client_natives, client_proxy as proxy,
     client_reflection::{member, offset},
     client_service_lambda as service,
     original_replay::ReplaySession,
@@ -309,7 +309,10 @@ fn parse(bytes: &[u8]) -> Result<ClassFile> {
 // includes its lookup class ID, even when another host uses identical bytes.
 fn decode(bytes: &[u8]) -> Result<(Option<usize>, &[u8], ClassFile)> {
     ensure!(bytes.len() <= MAX_CLASS, "Oversized hidden class request");
-    if service::tagged(bytes) {
+    if proxy::tagged(bytes) {
+        let (_, raw, class) = proxy::Entry::parse(bytes)?;
+        Ok((None, raw, class))
+    } else if service::tagged(bytes) {
         let (host, raw) = injected::split(bytes)?;
         Ok((Some(host), raw, service::parse(raw)?))
     } else if injected::tagged(bytes) {
@@ -348,7 +351,7 @@ impl Sources {
             let path = entry?.path();
             if path
                 .extension()
-                .is_some_and(|v| v == "class" || v == "bind" || v == "service")
+                .is_some_and(|v| v == "class" || v == "bind" || v == "service" || v == "proxy")
             {
                 ensure!(paths.len() < LIMIT, "Too many hidden sources");
                 paths.push(path);
@@ -380,7 +383,9 @@ impl Sources {
         Ok(result)
     }
     fn path(&self, i: usize, bytes: &[u8]) -> PathBuf {
-        let ext = if service::tagged(bytes) {
+        let ext = if proxy::tagged(bytes) {
+            "proxy"
+        } else if service::tagged(bytes) {
             "service"
         } else if injected::tagged(bytes) {
             "bind"
@@ -419,10 +424,39 @@ impl Sources {
         );
         let base = c.nodes.len();
         let first = c.methods;
+        let mut next = first;
+        let mut proxies = proxy::Plan::read(session)?;
         let mut forms = Vec::new();
         let mut invokers = BTreeMap::new();
         for (i, bytes) in self.bytes.iter().enumerate() {
             let site = u16::try_from(i + 1)?;
+            if proxy::tagged(bytes) {
+                let (entry, raw, source) = proxy::Entry::parse(bytes)?;
+                let owner = &c.nodes[proxies.chain[1].0];
+                let origin = ClassOrigin {
+                    loader: entry.loader_name().into(),
+                    binary_name: entry.name.clone(),
+                    source_id: proxy::SOURCE.into(),
+                    jar_entry: format!("proxy/{}/{site}.class", entry.module),
+                    java_class_major: source.major,
+                    sha256: files::digest_bytes(raw).sha256,
+                    generated: Some(Box::new(GeneratedOrigin {
+                        generator: proxy::GENERATOR.into(),
+                        abi: 1,
+                        host_loader: owner.key.loader.clone(),
+                        host_class: owner.key.name.clone(),
+                        host_source_id: owner.origin.source_id.clone(),
+                        host_sha256: owner.origin.sha256.clone(),
+                        site,
+                    })),
+                };
+                let ir =
+                    translation_ir::lower_hidden(ClassFile::parse(raw)?, base + i, &origin, next)?;
+                next += ir.methods.len();
+                forms.push((ir, source));
+                proxies.entries.insert(i, entry);
+                continue;
+            }
             let (host_id, raw, mut source) = decode(bytes)?;
             let mut decoded = ClassFile::parse(raw)?;
             let (lookup, identity, generator, source_id) = if let Some(id) = host_id {
@@ -471,9 +505,11 @@ impl Sources {
                     site,
                 })),
             };
-            let ir = translation_ir::lower_hidden(decoded, base + i, &origin, first + 2 * i)?;
+            let ir = translation_ir::lower_hidden(decoded, base + i, &origin, next)?;
+            next += ir.methods.len();
             forms.push((ir, source));
         }
+        proxies.validate(&self.bytes)?;
         session.append_forms(forms)?;
         let c = session.catalog();
         let mut chain = [(0, 0); 4];
@@ -493,6 +529,7 @@ impl Sources {
         let string = c.lookup("bootstrap", "java/lang/String")?;
         let class = c.lookup("bootstrap", "java/lang/Class")?;
         Ok(Plan {
+            proxies,
             invokers,
             bind_chain,
             service_chain,
@@ -518,6 +555,7 @@ impl Sources {
 #[cfg_attr(test, derive(Default))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
+    pub proxies: proxy::Plan,
     pub native: (usize, usize),
     pub host: usize,
     pub chain: [(usize, usize); 4],
@@ -538,6 +576,26 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    fn count(&self, i: usize) -> usize {
+        self.proxies.entries.get(&i).map_or(2, |p| p.methods)
+    }
+    pub(super) fn end(&self) -> Result<usize> {
+        ensure!(
+            self.forms.len() <= LIMIT
+                && self.first <= 1_000_000
+                && self
+                    .proxies
+                    .entries
+                    .iter()
+                    .all(|(&i, e)| i < self.forms.len()
+                        && !self.invokers.contains_key(&i)
+                        && (6..=u16::MAX as usize).contains(&e.methods)),
+            "Invalid dynamic method range"
+        );
+        let end = self.first + (0..self.forms.len()).map(|i| self.count(i)).sum::<usize>();
+        ensure!(end <= 1_000_000, "Dynamic method range overflow");
+        Ok(end)
+    }
     pub(super) fn roots(&self, lookup: &mut client_lookup::Roots) -> Result<()> {
         ensure!(
             self.base <= 100_000 && self.first <= 1_000_000 && self.forms.len() <= LIMIT,
@@ -559,9 +617,7 @@ impl Plan {
                 "Invalid injected invoker source or lookup class"
             );
         }
-        lookup
-            .hidden_methods
-            .extend(self.first..self.first + 2 * self.forms.len());
+        lookup.hidden_methods.extend(self.first..self.end()?);
         Ok(())
     }
 
@@ -594,9 +650,24 @@ impl Plan {
                 && link.imports(&format!("boom_m{}", self.native.1)),
             "Different hidden definition inputs"
         );
+        self.proxies.validate(&sources.bytes)?;
+        self.end()?;
+        ensure!(
+            link.defines(&format!("boom_trace_method{}", self.proxies.native.1))
+                && link.imports(&format!("boom_m{}", self.proxies.native.1))
+                && link.defines("boom_dynamic_module_records")
+                && link.defines("boom_module_definitions_is_exported")
+                && link.defines("boom_provider_module_definitions_pool"),
+            "Missing proxy definition boundary"
+        );
         client_natives::owner(store, self.host, HOST)?;
         for ((cid, uid), (owner, name, desc, access)) in
             std::iter::once((self.native, (LOADER, "defineClass0", NATIVE, 0x108)))
+                .chain([(
+                    self.proxies.native,
+                    (proxy::LOADER, "defineClass1", proxy::NATIVE, 0x108),
+                )])
+                .chain(self.proxies.chain.into_iter().zip(proxy::ROUTE))
                 .chain(self.chain.into_iter().zip(CHAIN))
                 .chain(self.bind_chain.into_iter().skip(2).zip(injected::ROUTE))
                 .chain(self.service_chain.into_iter().skip(2).zip(service::ROUTE))
@@ -617,10 +688,17 @@ impl Plan {
                 "Missing Class.classData field map"
             );
         }
+        let mut first = self.first;
         for i in 0..self.forms.len() {
             let id = self.base + i;
             let site = (i + 1) as u16;
-            let name = if let Some(h) = self.invokers.get(&i) {
+            let name = if let Some(p) = self.proxies.entries.get(&i) {
+                ensure!(
+                    (0..p.methods - 3).all(|f| link.defines(&format!("boom_s{id}_{f}"))),
+                    "Missing proxy fields"
+                );
+                p.name.replace('.', "/")
+            } else if let Some(h) = self.invokers.get(&i) {
                 h.verify(store)?;
                 ensure!(
                     classes.get(&h.id) == Some(&h.name),
@@ -646,10 +724,11 @@ impl Plan {
             ensure!(
                 classes.get(&id) == Some(&name)
                     && link.defines(&format!("boom_class{id}"))
-                    && (0..2)
-                        .all(|j| link.defines(&format!("boom_m{}_body", self.first + 2 * i + j))),
-                "Missing hidden body or storage for {id}"
+                    && (first..first + self.count(i))
+                        .all(|j| link.defines(&format!("boom_m{j}_body"))),
+                "Missing dynamic body or storage for {id}"
             );
+            first += self.count(i);
         }
         Ok(())
     }
@@ -661,17 +740,31 @@ impl Plan {
             injected::DOMAIN.to_owned(),
             "boom_provider_access_pool".to_string(),
         ]);
+        if self.proxies.native.1 != 0 {
+            refs.extend([
+                "boom_dynamic_module_records".into(),
+                "boom_provider_module_definitions_pool".into(),
+                "boom_module_definitions_is_exported".into(),
+            ]);
+            if !self.proxies.entries.is_empty() {
+                refs.insert(format!("boom_trace_method{}", self.proxies.native.1));
+            }
+        }
         if !self.forms.is_empty() {
             refs.extend([
-                "boom_java_class_load".into(),
-                "boom_trace_enter".into(),
-                format!("boom_trace_method{}", self.native.1),
-                format!("boom_field_map{}", self.data_map),
+                "boom_java_class_load".to_owned(),
+                "boom_trace_enter".to_owned(),
             ]);
+            if self.forms.len() > self.proxies.entries.len() {
+                refs.extend([
+                    format!("boom_trace_method{}", self.native.1),
+                    format!("boom_field_map{}", self.data_map),
+                ]);
+            }
             for slot in 0..self.forms.len() {
                 let id = self.base + slot;
                 refs.insert(format!("boom_class{id}"));
-                if !self.invokers.contains_key(&slot) {
+                if !self.invokers.contains_key(&slot) && !self.proxies.entries.contains_key(&slot) {
                     refs.insert(format!("boom_s{id}_0"));
                 }
             }
@@ -692,7 +785,10 @@ impl Plan {
         for name in self.imports() {
             let kind = if matches!(
                 name.as_str(),
-                "boom_java_class_typeid" | "boom_java_class_load" | "boom_trace_enter"
+                "boom_java_class_typeid"
+                    | "boom_java_class_load"
+                    | "boom_trace_enter"
+                    | "boom_module_definitions_is_exported"
             ) || name == injected::DOMAIN
                 || name.starts_with("boom_field_map")
             {
@@ -702,7 +798,14 @@ impl Plan {
             };
             writeln!(ext, "EXTERN {name}:{kind}")?;
         }
+        let proxy_kernel = self
+            .proxies
+            .kernel(self.base, &sources.bytes, self.byte_array)?;
         for (i, bytes) in sources.bytes.iter().enumerate() {
+            if proxy::tagged(bytes) {
+                ensure!(!self.invokers.contains_key(&i), "Overlapping proxy slot");
+                continue;
+            }
             let (host, raw, class) = decode(bytes)?;
             let id = self.base + i;
             let scope = self.invokers.get(&i);
@@ -767,7 +870,7 @@ impl Plan {
             .replace("@HF_TABLE@", &table)
             .replace("@HF_BYTES@", &data);
         for (tag, v) in [
-            ("COUNT", self.forms.len()),
+            ("COUNT", self.forms.len() - self.proxies.entries.len()),
             ("HOST", self.host),
             ("CLASS_NAME", self.class_name),
             ("SUFFIX_LENGTH", injected::SUFFIX.len()),
@@ -787,6 +890,7 @@ impl Plan {
             code = code.replace(&format!("@HF_{tag}@"), &v.to_string());
         }
         ensure!(!code.contains("@HF_"), "Unfilled hidden binding");
+        code.push_str(&proxy_kernel);
         Ok(code)
     }
 }
@@ -797,8 +901,8 @@ struct Word {
     initialized: u32,
 }
 
-/// Only slot masks, classfile bytes and an optional numeric host ID can
-/// cross this boundary. No Java String, object pointer or class data.
+/// Only bounded classfile bytes, identities and slot masks cross this boundary.
+/// No heap pointers or Java class data leave the runtime.
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Observation {
     // Preserve the original low masks in JSON. Additional pairs are ordered
@@ -810,6 +914,8 @@ pub(super) struct Observation {
     pub requested: Option<FileDigest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lookup_class: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<proxy::Entry>,
     pub queued: bool,
 }
 impl Observation {
@@ -921,7 +1027,22 @@ impl Pending {
         if !bytes.is_empty() {
             ensure!(eligible, "Unexpected hidden source outside the generator");
             result.requested = Some(files::digest_bytes(bytes));
-            if injected::tagged(bytes) || service::tagged(bytes) {
+            if proxy::tagged(bytes) {
+                let Ok((entry, _, _)) = proxy::Entry::parse(bytes) else {
+                    return Ok(result);
+                };
+                let duplicate = |p: &proxy::Entry| p.loader == entry.loader && p.name == entry.name;
+                let conflict = plan.proxies.entries.values().any(duplicate)
+                    || self
+                        .classes
+                        .iter()
+                        .filter(|b| proxy::tagged(b))
+                        .any(|b| proxy::Entry::parse(b).is_ok_and(|(p, _, _)| duplicate(&p)));
+                result.proxy = Some(entry);
+                if conflict {
+                    return Ok(result);
+                }
+            } else if injected::tagged(bytes) || service::tagged(bytes) {
                 result.lookup_class = Some(injected::split(bytes)?.0);
             }
             // Do not admit a repeat unless every byte-identical reservation was

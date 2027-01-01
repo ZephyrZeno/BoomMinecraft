@@ -249,6 +249,7 @@ fn source(
         .replace("@ARGC@", &args.len().to_string())
         .replace("@MAIN@", &inputs.main.to_string());
     let mut definition = None;
+    let mut proxy_definition = None;
     if let Some((plan, sources)) = &inputs.forms {
         let symbol = format!("boom_m{}", plan.native.1);
         let index = missing
@@ -256,6 +257,19 @@ fn source(
             .position(|s| *s == symbol)
             .context("Missing ClassLoader definition boundary")?;
         writeln!(body, "HF_STOP EQU {}", index + 1)?;
+        if plan.proxies.native.1 != 0 {
+            let symbol = format!("boom_m{}", plan.proxies.native.1);
+            let slot = missing
+                .iter()
+                .position(|s| *s == symbol)
+                .context("Missing named proxy definition boundary")?;
+            ensure!(slot != index, "Overlapping class definition boundaries");
+            writeln!(body, "PF_STOP EQU {}", slot + 1)?;
+            proxy_definition = Some(slot);
+            if !plan.proxies.entries.is_empty() {
+                body = body.replace("emit_report:", "emit_report:\n call pf_status\n");
+            }
+        }
         body.push_str(&plan.kernel(sources)?);
         use super::client_hidden::{MAGIC, MAX_CLASS, TRAILER};
         let extra = format!(
@@ -274,10 +288,15 @@ fn source(
         definition = Some(index);
     }
     for (i, name) in missing.iter().enumerate() {
-        if definition == Some(i) {
+        if definition == Some(i) || proxy_definition == Some(i) {
+            let target = if definition == Some(i) {
+                "hf_define"
+            } else {
+                "pf_define"
+            };
             writeln!(
                 body,
-                "PUBLIC {name}\n{name} PROC\n jmp hf_define\n{name} ENDP"
+                "PUBLIC {name}\n{name} PROC\n jmp {target}\n{name} ENDP"
             )?;
             continue;
         }
@@ -790,7 +809,15 @@ fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -
     let payload = trailer
         .get(super::client_hidden::TRAILER..)
         .unwrap_or_default();
-    let route: &[(usize, usize)] = if super::client_service_lambda::tagged(payload) {
+    let proxy = super::client_proxy::tagged(payload);
+    let native = if proxy {
+        plan.proxies.native.1
+    } else {
+        plan.native.1
+    };
+    let route: &[(usize, usize)] = if proxy {
+        &plan.proxies.chain
+    } else if super::client_service_lambda::tagged(payload) {
         &plan.service_chain
     } else if super::client_injected::tagged(payload) {
         &plan.bind_chain
@@ -798,7 +825,8 @@ fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -
         &plan.chain
     };
     stop.exit == 86
-        && stop.missing == Some(format!("boom_m{}", plan.native.1))
+        && native != 0
+        && stop.missing == Some(format!("boom_m{native}"))
         && stop.cleanup_error.is_none()
         && stop.frames.len() >= route.len()
         && route
@@ -925,7 +953,7 @@ pub(crate) fn launch(
     let retry = forms.queued || (added > 0 && rebuild_checks);
     let report = json!({
         "schema":1,"scope":"assembly_client_startup_diagnostic","key":inputs.key,
-        "compiled_hidden_forms":plan.forms,"retry_requested":retry,
+        "compiled_hidden_forms":plan.forms,"compiled_proxies":plan.proxies.entries,"retry_requested":retry,
         "full_game_ready":false,"application_linked":false,"diagnostic_executed":true,
         "main_invoked":stop.stage=="Main.main","heap_mib":heap_mib,"objects":inputs.objects.len(),
         "image_bytes":size,"runtime":runtime.dll_digest,"import_library":runtime.lib_digest,
@@ -940,14 +968,14 @@ pub(crate) fn launch(
     if retry {
         // The isolated diagnostic has exited. Only the launcher compiler can
         // extend the image, with a fresh key and a new set of nominal IDs.
-        eprintln!("BoomAOT: preparing {added} requested JDK hidden class definition(s)");
+        eprintln!("BoomAOT: preparing {added} requested JDK class definition(s)");
         return Ok(None);
     }
     let extra = if checks.is_empty() {
         String::new()
     } else {
         format!(
-            "另有 {} 次隔离类初始化诊断，新增 {added} 份待编译的 JDK 隐藏类。",
+            "另有 {} 次隔离类初始化诊断，新增 {added} 份待编译的 JDK 动态类。",
             checks.len()
         )
     };
@@ -1037,6 +1065,7 @@ mod tests {
         let inputs = entry_fixture();
         let missing = [
             "boom_m19",
+            "boom_m20",
             "boom_batch_call_1_5_182",
             "boom_batch_missing_class_2_9_187",
         ]
@@ -1052,6 +1081,7 @@ mod tests {
         let mut live = inputs;
         let mut plan = super::super::client_hidden::Plan::default();
         plan.native = (17, 19);
+        plan.proxies.native = (17, 20);
         live.forms = Some((plan, Default::default()));
         let body = source(
             &live,
@@ -1060,6 +1090,7 @@ mod tests {
             512,
         )?;
         assert!(body.contains("boom_m19 PROC\n jmp hf_define"));
+        assert!(body.contains("boom_m20 PROC\n jmp pf_define"));
         assert!(body.contains("add r8d,2240"));
         assert!(body.contains("hf_report DWORD 0324D4648h,0\n DWORD 16 DUP(0)"));
         let dir = tempfile::tempdir()?;
@@ -1085,6 +1116,11 @@ mod tests {
                 name: "test/Caller".into(),
             },
         );
+        let proxy = super::super::client_proxy::tests::fixture();
+        plan.proxies
+            .entries
+            .insert(3, super::super::client_proxy::Entry::parse(&proxy)?.0);
+        sources.bytes.push(proxy);
         plan.forms = sources.fingerprints();
         let body = source(
             &live,
@@ -1092,6 +1128,7 @@ mod tests {
             &["--gameDir".into(), "中文 目录".into()],
             512,
         )?;
+        assert!(body.contains("call pf_status") && body.contains("pf_bytes3 LABEL BYTE"));
         assert!(body.contains("call boom_field_map0"));
         let dir = tempfile::tempdir()?;
         assemble_entry(dir.path(), &live, &body, &missing)?;
@@ -1341,6 +1378,29 @@ mod tests {
         plan.service_chain = [(1, 2), (3, 4), (13, 14), (13, 15), (13, 16), (17, 18)];
         let mut service = vec![0; super::super::client_hidden::TRAILER];
         service.extend(super::super::client_service_lambda::tests::fixture(21));
+        plan.proxies.native = (8, 18);
+        plan.proxies.chain = [(1, 3), (7, 5)];
+        let mut proxy = vec![0; super::super::client_hidden::TRAILER];
+        proxy.extend(super::super::client_proxy::tests::fixture());
+        stop.frames = vec![
+            Frame {
+                class: 1,
+                method: 3,
+                pc: 10,
+            },
+            Frame {
+                class: 7,
+                method: 5,
+                pc: 122,
+            },
+        ];
+        assert!(!can_capture(&stop, &plan, &proxy));
+        stop.missing = Some("boom_m18".into());
+        assert!(can_capture(&stop, &plan, &proxy));
+        assert!(!can_capture(&stop, &plan, &wire));
+        stop.frames[1].method += 1;
+        assert!(!can_capture(&stop, &plan, &proxy));
+        stop.missing = Some("boom_m17".into());
         let packets: [&[u8]; 3] = [&[], &wire, &service];
         for (index, route) in [plan.chain.as_slice(), &plan.bind_chain, &plan.service_chain]
             .into_iter()

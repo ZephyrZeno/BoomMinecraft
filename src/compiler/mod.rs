@@ -67,6 +67,7 @@ mod client_perf;
 mod client_phase2;
 mod client_poly;
 mod client_process;
+mod client_proxy;
 mod client_record_asm;
 mod client_records;
 mod client_reflection;

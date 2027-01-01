@@ -429,7 +429,7 @@ pub(super) fn lower_hidden(
             ) | (
                 super::client_service_lambda::GENERATOR,
                 super::client_service_lambda::SOURCE
-            )
+            ) | (super::client_proxy::GENERATOR, super::client_proxy::SOURCE)
         )) && origin.binary_name == parsed.name.replace('/', ".")
             && origin.java_class_major == parsed.major,
         "Different hidden compiler input"

@@ -225,6 +225,10 @@ fn bootstrap_unnamed_slot(keys: &mut Vec<(String, Option<String>)>) -> usize {
 // Only templates whose host still matches the catalog can claim its identity.
 pub(super) fn module_source(catalog: &Catalog, id: usize) -> Result<&str> {
     let n = &catalog.nodes[id];
+    if n.origin.source_id == super::client_proxy::SOURCE {
+        super::client_proxy::module(catalog, &n.origin)?;
+        return Ok(&n.origin.source_id);
+    }
     let Some(g) = n.origin.generated.as_deref() else {
         return Ok(&n.origin.source_id);
     };
@@ -441,6 +445,9 @@ pub(super) fn generate(
     let mut module_keys = BTreeSet::new();
     for ty in types.values().filter(|t| matches!(t.kind, 1 | 2)) {
         let source = module_source(catalog, ty.id)?;
+        if source == super::client_proxy::SOURCE {
+            continue;
+        }
         module_keys.insert((
             ty.defining_loader.clone(),
             source.strip_prefix("jdk:").map(str::to_string),
@@ -482,10 +489,21 @@ pub(super) fn generate(
         } else {
             let n = &catalog.nodes[t.id];
             let source = module_source(catalog, t.id)?;
-            let module = module_ids[&(
-                t.defining_loader.clone(),
-                source.strip_prefix("jdk:").map(str::to_string),
-            )];
+            let module = if source == super::client_proxy::SOURCE {
+                let slot = super::client_proxy::module(catalog, &n.origin)?;
+                ensure!(
+                    (modules.len()..module_slots).contains(&slot)
+                        && super::client_services::LOADERS.get(loader)
+                            == Some(&n.key.loader.as_str()),
+                    "Proxy module overlaps the static graph or has a different loader"
+                );
+                slot
+            } else {
+                module_ids[&(
+                    t.defining_loader.clone(),
+                    source.strip_prefix("jdk:").map(str::to_string),
+                )]
+            };
             (
                 module,
                 n.access,
@@ -504,7 +522,9 @@ pub(super) fn generate(
                 flags: mirror_flags(
                     loader,
                     module,
-                    t.kind != 0 && catalog.nodes[t.id].origin.generated.is_some(),
+                    t.kind != 0
+                        && catalog.nodes[t.id].origin.generated.is_some()
+                        && catalog.nodes[t.id].origin.source_id != super::client_proxy::SOURCE,
                 ),
                 raw_access: access,
                 major,
