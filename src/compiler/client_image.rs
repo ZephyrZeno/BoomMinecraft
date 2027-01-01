@@ -16,7 +16,7 @@ use std::{
     collections::BTreeSet,
     fmt::Write,
     fs,
-    io::{Read, Seek},
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -24,6 +24,7 @@ use std::{
 
 const ENTRY: &str = include_str!("../../native/kernels/client_entry.asm.inc");
 const RECIPE: &str = include_str!("../../native-config/assembly-runtime-build.json");
+const REPORT_NAME: &str = "boom-startup.bin";
 const REPORT_BYTES: usize = 48 + 128 * 16 + 16 * 4 + 8;
 
 struct Runtime {
@@ -242,6 +243,14 @@ fn source(
         .replace("@EARLY_CLASSES@", &classes)
         .replace("@EARLY_INIT@", &init)
         .replace("@STRINGS@", &strings)
+        .replace(
+            "@REPORT_NAME@",
+            &REPORT_NAME
+                .encode_utf16()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+        )
         .replace("@COPIES@", &copies)
         .replace("@HEAP@", &(heap_mib * 1048576).to_string())
         .replace("@PHASE1@", &inputs.phases[0].to_string())
@@ -385,7 +394,8 @@ fn assemble_entry(dir: &Path, inputs: &LaunchInputs, body: &str, missing: &[Stri
         "boom_threads_destroy",
         "GetCurrentThreadId",
         "WriteFile",
-        "GetStdHandle",
+        "CreateFileW",
+        "CloseHandle",
         "ExitProcess",
     ]
     .into_iter()
@@ -654,6 +664,8 @@ struct Stop {
     registry_destroyed: bool,
     cleanup_error: Option<&'static str>,
     workers: Workers,
+    stdout_bytes: u64,
+    stderr_bytes: u64,
     frames: Vec<Frame>,
 }
 
@@ -814,6 +826,8 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         _ => bail!("Inconsistent startup exception type"),
     };
     Ok(Stop {
+        stdout_bytes: 0,
+        stderr_bytes: 0,
         exception_type,
         stage: stage_name,
         exit,
@@ -834,7 +848,15 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
 }
 
 fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(Stop, Vec<u8>)> {
-    let mut output = tempfile::tempfile_in(dir)?;
+    // The game's standard streams must be real, distinct Windows handles.
+    // Keep their contents private to the diagnostic and publish lengths only.
+    let stdout = tempfile::tempfile_in(dir)?;
+    let stderr = tempfile::tempfile_in(dir)?;
+    let report = dir.join(REPORT_NAME);
+    ensure!(
+        !report.try_exists()?,
+        "Startup report path already occupied"
+    );
     let mut cmd = Command::new(exe);
     hidden(&mut cmd);
     let mut child = cmd
@@ -842,8 +864,8 @@ fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(St
         .env("BOOM_DIAGNOSTIC_ENTRY", selector)
         .env("TEMP", dir)
         .env("TMP", dir)
-        .stdout(output.try_clone()?)
-        .stderr(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
         .spawn()?;
     let start = Instant::now();
     let status = loop {
@@ -857,9 +879,12 @@ fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(St
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    output.rewind()?;
+    let rc = status.code().context("Interrupted assembly client")?;
+    ensure!(rc != 95, "Cannot write the private assembly startup report");
+    jdk::plain_chain(&report)?;
     let mut bytes = vec![];
-    output
+    fs::File::open(&report)
+        .with_context(|| format!("Missing assembly startup report for exit {rc}"))?
         .take(
             (REPORT_BYTES + super::client_hidden::TRAILER + super::client_hidden::MAX_CLASS + 1)
                 as u64,
@@ -867,14 +892,10 @@ fn run(dir: &Path, exe: &Path, missing: &[String], selector: &str) -> Result<(St
         .read_to_end(&mut bytes)?;
     ensure!(bytes.len() >= REPORT_BYTES, "Truncated startup report");
     let payload = bytes.split_off(REPORT_BYTES);
-    Ok((
-        decode(
-            &bytes,
-            status.code().context("Interrupted assembly client")?,
-            missing,
-        )?,
-        payload,
-    ))
+    let mut stop = decode(&bytes, rc, missing)?;
+    stop.stdout_bytes = stdout.metadata()?.len();
+    stop.stderr_bytes = stderr.metadata()?.len();
+    Ok((stop, payload))
 }
 
 fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -> bool {
@@ -1337,6 +1358,9 @@ mod tests {
         )?;
         let mut rest = body.as_str();
         for token in [
+            "call CreateFileW",
+            "mov report_file,rax",
+            "call boom_heap_create",
             "call boom_java_string_literals_bind_heap",
             "call boom_client_jimage_open",
             "call boom_client_memory_open",
@@ -1365,7 +1389,9 @@ mod tests {
             "lea rcx,frames\n call boom_client_jimage_close",
             "lea rcx,boom_inet_resolver_native_resources\n call boom_inet_resolver_drain_resources",
             "lea rcx,boom_builtin_net_pool\n call boom_builtin_net_platform_close",
+            "mov rcx,report_file",
             "call WriteFile",
+            "call CloseHandle",
             "boom_m19 PROC\n mov r10d,1\n jmp boom_unresolved",
         ] {
             rest = rest.split_once(token).context("Startup order")?.1;

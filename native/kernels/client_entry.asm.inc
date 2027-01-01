@@ -48,7 +48,8 @@ IFDEF BOOM_INIT_CHECKS
 EXTERN GetEnvironmentVariableA:PROC
 ENDIF
 EXTERN WriteFile:PROC
-EXTERN GetStdHandle:PROC
+EXTERN CreateFileW:PROC
+EXTERN CloseHandle:PROC
 EXTERN ExitProcess:PROC
 
 check_java MACRO
@@ -63,8 +64,10 @@ IFDEF BOOM_INIT_CHECKS
 init_mode_name BYTE "BOOM_DIAGNOSTIC_ENTRY",0
 ENDIF
 @STRINGS@
+report_name WORD @REPORT_NAME@,0
 .data
 ALIGN 8
+report_file QWORD -1
 ctx QWORD 4 DUP(0)
 trace_ctx QWORD 4 DUP(0)
 exception_ctx QWORD 4 DUP(0)
@@ -84,6 +87,23 @@ boom_start PROC FRAME
  sub rsp,56
  .allocstack 56
  .endprolog
+ ; Each diagnostic owns a fresh working directory. Keep the binary receipt
+ ; separate from Java System.out and System.err, even on an early stop.
+ lea rcx,report_name
+ mov edx,40000000h
+ xor r8d,r8d
+ xor r9d,r9d
+ mov DWORD PTR [rsp+32],1 ; CREATE_NEW
+ mov DWORD PTR [rsp+40],100h ; FILE_ATTRIBUTE_TEMPORARY
+ mov QWORD PTR [rsp+48],0
+ call CreateFileW
+ cmp rax,-1
+ jne report_ready
+ mov ecx,95
+ call ExitProcess
+ int 3
+report_ready:
+ mov report_file,rax
  call GetCurrentThreadId
  mov owner_tid,eax
  mov ecx,@HEAP@
@@ -475,15 +495,27 @@ submit:
  lock cmpxchg report_gate,ecx
  jne wait_exit
 emit_report:
- mov ecx,-11
- call GetStdHandle
- mov rcx,rax
+ mov rcx,report_file
  lea rdx,receipt
  mov r8d,2168
+ mov DWORD PTR [rsp+40],r8d
  lea r9,[rsp+48]
  mov QWORD PTR [rsp+32],0
  call WriteFile
+ test eax,eax
+ jz report_failed
+ mov eax,DWORD PTR [rsp+48]
+ cmp eax,DWORD PTR [rsp+40]
+ jne report_failed
+ mov rcx,report_file
+ call CloseHandle
+ test eax,eax
+ jz report_failed
  mov ecx,DWORD PTR [receipt+12]
+ call ExitProcess
+ int 3
+report_failed:
+ mov ecx,95
  call ExitProcess
  int 3
 write_report ENDP

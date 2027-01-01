@@ -711,6 +711,18 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 两次独立的计时器初始化跟踪均生成 29 个堆栈元素，行号逐帧吻合，首帧为 `Thread.getStackTrace`（`Thread.java` 第 2451 行）。冷启动和缓存复用都推进至 Log4j 写出警告时所需的 `FileOutputStream.writeBytes`。加载汇编运行时后仍有 2,213 个未解析符号。普通无账号启动仍停在 `Main.main` 的必填参数检查。
 
+### 日志输出和启动回执分开写入
+
+[客户端编译器](../src/compiler/client_output.rs)把 Java 21 的 `FileOutputStream.open0`、`write` 和 `writeBytes` 接到汇编运行时。只有 `FileDescriptor.out` 和 `FileDescriptor.err` 对应的原始对象可以访问标准输出和标准错误。普通文件和输入流、随机访问文件共享句柄登记与关闭逻辑。写入前检查数组范围，打开文件前拒绝含空字符的路径，防止截短路径后覆盖其他文件。
+
+每个诊断进程在独立临时目录中独占新建 `boom-startup.bin`，先写入固定长度的诊断记录，按需附带动态类定义。若文件已存在，[汇编入口](../native/kernels/client_entry.asm.inc)退出并保留原文件。标准输出和标准错误各自写入临时文件，启动报告只记录两者的字节数 `stdout_bytes` 和 `stderr_bytes`。
+
+隔离验证通过已翻译的 Java 构造方法和汇编服务，在临时目录中执行 9 组检查。写入测试包含单字节和跨越 8 KiB 的数组切片，逐字节核对了标准输出、标准错误和文件内容。覆盖写、追加写和关闭后的写入均符合预期。路径含空字符时原文件未变，数组越界和空引用分别触发对应的 Java 异常。[回执集成测试](../tests/client_report.rs)还核对了标准流中包含二进制数据、回执文件已经存在这两种情况。
+
+两次独立跟踪均记录到 Log4j 通过 `WriteFile` 输出 252 字节，堆栈的 29 帧与原始行号表一致。随后，计时器初始化继续到 Log4j 的插件构造阶段。BoomAOT 先后捕获了 `Deprecated`、`PluginFactory`、`PluginBuilderFactory` 和 `PluginBuilderAttribute` 的代理类，按原始接口核对了方法签名。这四份定义都在后续实跑中完成了初始化，共新增 32 个汇编方法。
+
+打包版已编译 57 份动态定义。下一次 `ClassLoader.defineClass1` 请求来自 `java.lang.annotation.Documented`，第 58 份定义已保存，等待下次编译。加载汇编运行时后，未解析符号从 2,213 降至 2,210，其中 122 个方法需要 Vulkan 适配。普通无账号入口仍在 `Main.main` 偏移 33 处因缺少 `accessToken` 停止。隔离检查没有进入主菜单或创建世界。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

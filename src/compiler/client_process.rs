@@ -193,7 +193,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slots 53..57 parse the network preference and decode the local host name.
 // Slots 57..62 construct addresses, report lookup failure, and encode names.
 // Slot 62 and the existing Class.getName at 44 serve StackTraceElement.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 63] = [
+// Slot 63 constructs a bounds exception for a FileOutputStream slice.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 64] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -430,6 +431,12 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 63] = [
         "java/lang/ClassLoader",
         "getName",
         "()Ljava/lang/String;",
+        1,
+    ),
+    (
+        super::client_files::BOUNDS,
+        "<init>",
+        "(Ljava/lang/String;)V",
         1,
     ),
 ];

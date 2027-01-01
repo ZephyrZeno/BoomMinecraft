@@ -9,7 +9,7 @@ use super::{
     batch_frames, client_bootstrap, client_files as files, client_graph, client_jimage as image,
     client_loader as loader, client_memory as memory,
     client_metadata::{self, Group},
-    client_modules as modules, client_nio as nio, client_perf as perf,
+    client_modules as modules, client_nio as nio, client_output as output, client_perf as perf,
     client_process::{CALLBACKS, Field, java},
     client_winpaths as paths, client_zip as zip,
     original_replay::ReplaySession,
@@ -254,6 +254,7 @@ pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'sta
     SPECS
         .into_iter()
         .chain(files::SPECS)
+        .chain(output::SPECS)
         .chain(perf::SPECS)
         .chain(zip::SPECS)
 }
@@ -274,7 +275,12 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
-                files::RAF | files::INPUT | zip::INFLATER | zip::CRC | zip::ADLER => 0x21,
+                files::RAF
+                | files::INPUT
+                | output::OWNER
+                | zip::INFLATER
+                | zip::CRC
+                | zip::ADLER => 0x21,
                 files::FD | perf::OWNER => 0x31,
                 image::BUFFER | nio::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
@@ -410,6 +416,7 @@ pub(super) fn build(
     let dispatcher = java(session.catalog(), nio::OWNER)?;
     let raf = java(session.catalog(), files::RAF)?;
     let input = java(session.catalog(), files::INPUT)?;
+    let output = java(session.catalog(), output::OWNER)?;
     let fd = java(session.catalog(), files::FD)?;
     // DirectByteBuffer initializes Bits, whose counters use AtomicLong.
     // Let AtomicLong.<clinit> publish the result of the actual CPU check.
@@ -433,6 +440,7 @@ pub(super) fn build(
             "initIDs" if m.class_id == raf => files::IDS,
             _ if m.class_id == raf => files::RANDOM,
             _ if m.class_id == input || m.class_id == fd => files::READER,
+            _ if m.class_id == output => output::SERVICE,
             "initIDs" if m.class_id == dispatcher => nio::IDS,
             "GetFileAttributesEx0" => nio::QUERY,
             "initIDs" => (FILE_POOL, FILE_INIT),
@@ -499,6 +507,7 @@ pub(super) fn verify(
         files::IDS,
         files::RANDOM,
         files::READER,
+        output::SERVICE,
         perf::SERVICE,
         zip::IDS,
         zip::SERVICE,
@@ -520,6 +529,7 @@ pub(super) fn verify(
     memory::verify(defs, refs)?;
     nio::verify(defs, refs, owners, ids[27])?;
     files::verify(defs, refs, owners, ids)?;
+    output::verify(link, defs, refs, &headers[files::FD], ids)?;
     perf::verify(defs, refs, owners, ids)?;
     zip::verify(defs, refs, owners, ids)?;
     for api in paths::IMPORTS {

@@ -680,7 +680,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 247);
+        assert_eq!(specs.len(), 250);
         for (owner, name, desc, access, op) in super::super::client_inet::SPECS
             .into_iter()
             .chain([super::super::client_stack_elements::SPEC])
@@ -802,6 +802,9 @@ mod tests {
             (super::super::client_files::RAF, "setLength0", 8),
             (super::super::client_files::INPUT, "readBytes", 2),
             (super::super::client_files::FD, "close0", 7),
+            (super::super::client_output::OWNER, "write", 0),
+            (super::super::client_output::OWNER, "writeBytes", 1),
+            (super::super::client_output::OWNER, "open0", 2),
             (
                 super::super::client_zip::INFLATER,
                 "inflateBufferBuffer",

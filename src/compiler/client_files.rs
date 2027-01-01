@@ -21,6 +21,7 @@ pub(super) const NULL: &str = "java/lang/NullPointerException";
 pub(super) const BOUNDS: &str = "java/lang/IndexOutOfBoundsException";
 pub(super) const IMPORTS: &[&str] = &[
     "GetFileType",
+    "GetStdHandle",
     "ReadFile",
     "SetFilePointerEx",
     "WriteFile",
@@ -285,6 +286,7 @@ pub(super) fn emit(
         &format!("boom_field_map{}", DESCRIPTOR.map_id(s)?),
     );
     append(&mut out, &io);
+    super::client_output::connect(&mut out, s, ids)?;
     Ok(out)
 }
 
