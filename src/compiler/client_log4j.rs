@@ -1,5 +1,9 @@
-//! Keep constructors referenced by the locked Log4j plugin cache. Runtime
+//! Keep constructors and factories referenced by the locked Log4j plugin cache. Runtime
 //! discovery, plugin ordering, enablement and instantiation stay in Log4j.
+use super::{
+    batch_catalog::Header,
+    symbolic::{JavaType, MethodType},
+};
 use crate::bytecode::ClassOrigin;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -15,10 +19,12 @@ pub(super) const RESOURCE: &str =
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Lookups {
+pub(super) struct Registry {
     pub digest: Option<String>,
     pub keys: BTreeMap<String, String>,
     pub constructors: BTreeMap<usize, usize>,
+    pub converters: BTreeMap<String, String>,
+    pub factories: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 // Big-endian counts, DataInputStream UTF strings, two booleans. All
@@ -44,7 +50,7 @@ fn field<'a>(input: &mut &'a [u8]) -> Result<&'a str> {
     );
     Ok(std::str::from_utf8(text)?)
 }
-impl Lookups {
+impl Registry {
     pub fn read(reader: impl Read) -> Result<Self> {
         const MAX: usize = 1 << 20;
         let mut bytes = Vec::new();
@@ -53,6 +59,7 @@ impl Lookups {
         let mut input = bytes.as_slice();
         let mut groups = BTreeSet::new();
         let mut keys = BTreeMap::new();
+        let mut converters = BTreeMap::new();
         for _ in 0..count(&mut input)? {
             let category = field(&mut input)?;
             ensure!(groups.insert(category), "Repeated Log4j plugin category");
@@ -63,15 +70,18 @@ impl Lookups {
                 let mut flags = [0; 2];
                 input.read_exact(&mut flags)?;
                 ensure!(flags.iter().all(|&b| b <= 1), "Invalid Log4j flags");
-                if category == "lookup" {
-                    ensure!(
-                        super::client_services::binary(name)
-                            && keys
-                                .insert(key.to_owned(), name.replace('.', "/"))
-                                .is_none(),
-                        "Invalid or repeated Log4j lookup"
-                    );
-                }
+                let entries = match category {
+                    "lookup" => &mut keys,
+                    "converter" => &mut converters,
+                    _ => continue,
+                };
+                ensure!(
+                    super::client_services::binary(name)
+                        && entries
+                            .insert(key.to_owned(), name.replace('.', "/"))
+                            .is_none(),
+                    "Invalid or repeated Log4j {category}"
+                );
             }
         }
         ensure!(
@@ -81,17 +91,88 @@ impl Lookups {
         Ok(Self {
             digest: Some(crate::files::digest_bytes(&bytes).sha256),
             keys,
-            constructors: BTreeMap::new(),
+            converters,
+            ..Self::default()
         })
     }
 
+    pub fn converter_sources<R: Read + std::io::Seek>(
+        &self,
+        archive: &mut zip::ZipArchive<R>,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut sources = BTreeMap::new();
+        for name in self.converters.values() {
+            if sources.contains_key(name) {
+                continue;
+            }
+            let mut data = Vec::new();
+            let member = archive.by_name(&format!("{name}.class"))?;
+            const MAX: u64 = 1024 * 1024;
+            let size = member.size();
+            ensure!(
+                (1..=MAX).contains(&size),
+                "Invalid Log4j converter class size"
+            );
+            member.take(MAX + 1).read_to_end(&mut data)?;
+            ensure!(
+                data.len() as u64 == size,
+                "Truncated Log4j converter {name}"
+            );
+            sources.insert(name.clone(), crate::files::digest_bytes(&data).sha256);
+        }
+        Ok(sources)
+    }
+
+    // PatternParser uses getDeclaredMethods and selects an overload at runtime.
+    // Do not assume a default constructor, pick a signature or eagerly run code.
+    pub fn capture_converter(&mut self, h: &Header, digest: &str) -> Result<()> {
+        ensure!(
+            Self::original(&h.name, &h.origin)
+                && h.origin.sha256 == digest
+                && h.diagnostic.is_none()
+                && h.access & 0x601 == 1
+                && self.converters.values().any(|n| n == &h.name),
+            "Invalid Log4j converter source for {}",
+            h.name
+        );
+        let mut methods = BTreeSet::new();
+        let mut signatures = BTreeSet::new();
+        for m in &h.methods {
+            if m.name != "newInstance" || m.access & 0xf != 9 {
+                continue;
+            }
+            let ty = MethodType::parse(&m.descriptor)?;
+            if !matches!(ty.result, JavaType::Object(ref name) if name == &h.name) {
+                continue;
+            }
+            ensure!(
+                m.access & 0x500 == 0
+                    && m.code_sha256.is_some()
+                    && signatures.insert(&m.descriptor)
+                    && methods.insert(m.id),
+                "Invalid Log4j converter factory in {}",
+                h.name
+            );
+        }
+        ensure!(
+            !methods.is_empty() && !self.factories.contains_key(&h.class_id),
+            "Missing or duplicate Log4j converter {}",
+            h.name
+        );
+        self.factories.insert(h.class_id, methods);
+        Ok(())
+    }
+
     pub fn declared(&self, name: &str, origin: &ClassOrigin) -> bool {
+        Self::original(name, origin) && self.keys.values().any(|entry| entry == name)
+    }
+
+    fn original(name: &str, origin: &ClassOrigin) -> bool {
         origin.source_id == SOURCE
             && origin.generated.is_none()
             && origin.loader == super::client_services::LOADERS[2]
             && origin.binary_name == name.replace('/', ".")
             && origin.jar_entry == format!("{name}.class")
-            && self.keys.values().any(|entry| entry == name)
     }
 }
 
@@ -123,13 +204,13 @@ mod tests {
             ("core", &[("a", "pkg.NotLookup")]),
             ("lookup", &[("a", "pkg.Bundle"), ("alias", "pkg.Bundle")]),
         ]);
-        let parsed = Lookups::read(bytes.as_slice())?;
+        let parsed = Registry::read(bytes.as_slice())?;
         assert_eq!(parsed.keys.len(), 2);
         assert_eq!(parsed.keys["a"], "pkg/Bundle");
         assert_eq!(parsed.keys["alias"], "pkg/Bundle");
         assert!(parsed.constructors.is_empty());
         for end in 0..bytes.len() {
-            assert!(Lookups::read(&bytes[..end]).is_err());
+            assert!(Registry::read(&bytes[..end]).is_err());
         }
         Ok(())
     }
@@ -137,7 +218,7 @@ mod tests {
     #[test]
     fn class_must_come_from_the_declaring_jar_and_the_application_loader() -> Result<()> {
         let bytes = registry(&[("lookup", &[("a", "pkg.Bundle")])]);
-        let parsed = Lookups::read(bytes.as_slice())?;
+        let parsed = Registry::read(bytes.as_slice())?;
         let mut origin = ClassOrigin {
             loader: super::super::client_services::LOADERS[2].into(),
             binary_name: "pkg.Bundle".into(),
@@ -160,6 +241,103 @@ mod tests {
         Ok(())
     }
 
+    fn converter() -> Header {
+        use super::super::batch_catalog::MethodHeader;
+        let factory = |id, desc: &str, access| MethodHeader {
+            id,
+            name: "newInstance".into(),
+            descriptor: desc.into(),
+            access,
+            code_sha256: Some("code".into()),
+        };
+        Header {
+            schema: 1,
+            class_id: 17,
+            origin: ClassOrigin {
+                loader: super::super::client_services::LOADERS[2].into(),
+                binary_name: "pkg.Time".into(),
+                source_id: SOURCE.into(),
+                jar_entry: "pkg/Time.class".into(),
+                java_class_major: 52,
+                sha256: crate::files::digest_bytes(b"class data").sha256,
+                generated: None,
+            },
+            name: "pkg/Time".into(),
+            access: 0x31,
+            superclass: "pkg/Base".into(),
+            interfaces: vec![],
+            fields: vec![],
+            nest_host: None,
+            nest_members: None,
+            methods: vec![
+                factory(90, "([Ljava/lang/String;)Lpkg/Time;", 9),
+                factory(91, "(Lpkg/Config;[Ljava/lang/String;)Lpkg/Time;", 9),
+                factory(92, "()Lpkg/Time;", 1),
+                factory(93, "(I)Lpkg/Time;", 10),
+                factory(94, "()Ljava/lang/String;", 9),
+            ],
+            diagnostic: None,
+            constants: Default::default(),
+        }
+    }
+
+    #[test]
+    fn converter_aliases_share_a_class_and_preserve_factory_overloads() -> Result<()> {
+        use std::io::{Cursor, Write};
+        let bytes = registry(&[
+            ("lookup", &[("time", "pkg.Clock")]),
+            ("converter", &[("time", "pkg.Time"), ("alias", "pkg.Time")]),
+            ("fileconverter", &[("other", "pkg.Other")]),
+        ]);
+        let mut parsed = Registry::read(bytes.as_slice())?;
+        assert_eq!(parsed.keys.len(), 1);
+        assert_eq!(parsed.converters.len(), 2);
+        let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        z.start_file("pkg/Time.class", zip::write::SimpleFileOptions::default())?;
+        z.write_all(b"class data")?;
+        let mut jar = zip::ZipArchive::new(z.finish()?)?;
+        let sources = parsed.converter_sources(&mut jar)?;
+        assert_eq!(sources.len(), 1);
+        let h = converter();
+        let digest = &sources[&h.name];
+        parsed.capture_converter(&h, digest)?;
+        assert!(!parsed.declared(&h.name, &h.origin));
+        assert_eq!(
+            parsed.factories,
+            BTreeMap::from([(17, BTreeSet::from([90, 91]))])
+        );
+        assert!(parsed.capture_converter(&h, digest).is_err());
+        parsed
+            .converters
+            .insert("missing".into(), "pkg/Missing".into());
+        assert!(parsed.converter_sources(&mut jar).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_or_incomplete_converters_cannot_register() -> Result<()> {
+        let bytes = registry(&[
+            ("lookup", &[("time", "pkg.Clock")]),
+            ("converter", &[("time", "pkg.Time")]),
+        ]);
+        let mut parsed = Registry::read(bytes.as_slice())?;
+        let mut h = converter();
+        let digest = h.origin.sha256.clone();
+        assert!(parsed.capture_converter(&h, "changed").is_err());
+        h.origin.source_id = "another.jar".into();
+        assert!(parsed.capture_converter(&h, &digest).is_err());
+        h = converter();
+        h.methods[1].code_sha256 = None;
+        assert!(parsed.capture_converter(&h, &digest).is_err());
+        h = converter();
+        h.methods[0].descriptor = h.methods[1].descriptor.clone();
+        assert!(parsed.capture_converter(&h, &digest).is_err());
+        h.methods.drain(0..2);
+        assert!(parsed.capture_converter(&h, &digest).is_err());
+        assert!(parsed.factories.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn registry_rejects_duplicate_keys_bad_flags_and_invalid_names() {
         let valid = registry(&[("lookup", &[("a", "pkg.A")])]);
@@ -171,9 +349,13 @@ mod tests {
             registry(&[("lookup", &[("k", "pkg.A"), ("k", "pkg.B")])]),
             registry(&[("lookup", &[("k", "pkg/A")])]),
             registry(&[("lookup", &[("k", "pkg.A")]), ("lookup", &[("n", "pkg.B")])]),
+            registry(&[
+                ("lookup", &[("a", "pkg.A")]),
+                ("converter", &[("k", "pkg.A"), ("k", "pkg.B")]),
+            ]),
             vec![255; 4],
         ] {
-            assert!(Lookups::read(bytes.as_slice()).is_err());
+            assert!(Registry::read(bytes.as_slice()).is_err());
         }
     }
 }

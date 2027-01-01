@@ -35,7 +35,7 @@ pub(super) struct Providers {
     // Candidate IDs only. A literal import is required to make a non-service
     // constructor a graph root. This list does not register any new services.
     pub literal_constructors: BTreeMap<usize, usize>,
-    pub log4j: client_log4j::Lookups,
+    pub log4j: client_log4j::Registry,
 }
 
 pub(super) fn binary(name: &str) -> bool {
@@ -74,6 +74,7 @@ pub(super) struct Scan {
     result: Providers,
     visible: BTreeSet<String>,
     candidates: BTreeMap<String, Candidate>,
+    pending_converters: BTreeMap<String, String>,
 }
 
 struct Candidate {
@@ -116,7 +117,8 @@ impl Scan {
                         "Duplicate Log4j registry"
                     );
                     drop(member);
-                    scan.result.log4j = client_log4j::Lookups::read(z.by_index(i)?)?;
+                    scan.result.log4j = client_log4j::Registry::read(z.by_index(i)?)?;
+                    scan.pending_converters = scan.result.log4j.converter_sources(&mut z)?;
                     continue;
                 }
                 let Some(service) = member
@@ -141,7 +143,14 @@ impl Scan {
     }
     pub fn capture(&mut self, h: &Header) -> Result<()> {
         self.visible.insert(h.name.clone());
-        if h.origin.loader != LOADERS[2] || h.diagnostic.is_some() {
+        if h.origin.loader != LOADERS[2] {
+            return Ok(());
+        }
+        if let Some(digest) = self.pending_converters.get(&h.name) {
+            self.result.log4j.capture_converter(h, digest)?;
+            self.pending_converters.remove(&h.name);
+        }
+        if h.diagnostic.is_some() {
             return Ok(());
         }
         let Some(ctor) = constructor(h.access, &h.methods) else {
@@ -174,7 +183,10 @@ impl Scan {
         );
         Ok(())
     }
-    pub fn finish(mut self) -> Providers {
+    pub fn finish(mut self) -> Result<Providers> {
+        if let Some(missing) = self.pending_converters.keys().next() {
+            anyhow::bail!("Missing registered Log4j converter {missing}");
+        }
         for (name, c) in self.candidates {
             if c.parents.iter().any(|p| !self.visible.contains(p)) {
                 continue;
@@ -190,7 +202,7 @@ impl Scan {
                 self.result.literal_constructors.insert(c.id, c.ctor);
             }
         }
-        self.result
+        Ok(self.result)
     }
 }
 
@@ -237,6 +249,14 @@ mod tests {
         assert_eq!(constructor(0x21, &[m]), None);
     }
     #[test]
+    fn missing_converter_prevents_cache_replay() {
+        let mut scan = Scan::default();
+        scan.pending_converters
+            .insert("pkg/Time".into(), "digest".into());
+        assert!(scan.finish().is_err());
+    }
+
+    #[test]
     fn absent_supertypes_do_not_become_linked_providers() {
         let mut scan = Scan::default();
         for (idx, n) in ["A", "B", "C", "D"].into_iter().enumerate() {
@@ -256,7 +276,7 @@ mod tests {
             );
         }
         scan.visible.extend(["S1".into(), "S3".into()]);
-        let p = scan.finish();
+        let p = scan.finish().unwrap();
         assert_eq!(p.literal_constructors, BTreeMap::from([(3, 6)]));
         assert_eq!(p.log4j.constructors, BTreeMap::from([(3, 6)]));
         assert_eq!(p.classes.keys().copied().collect::<Vec<_>>(), [1]);

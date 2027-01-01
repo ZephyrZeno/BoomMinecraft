@@ -659,6 +659,16 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 两次隔离跟踪中，计时器初始化都通过 `ServiceLoader` 调用了 `CLDRLocaleDataMetaInfo` 的构造方法且正常返回。随后，Log4j 的 `PatternParser.createConverter` 在偏移 598 处调用 `Method.invoke`。最早的失败出现在 `Unsafe.shouldBeInitialized0` 查询 `ThreadNamePatternConverter` 时，该类缺少初始化状态记录。核对本地 Log4j 插件清单后，45 个 `converter` 实现类中仅 6 个有类状态记录。此处是隔离诊断结果，与无账号主入口的停点分开记录。
 
+### Log4j 格式转换器
+
+[插件清单读取器](../src/compiler/client_log4j.rs)分别解析 `Log4j2Plugins.dat` 的 `lookup` 和 `converter` 分类。多个键可以指向同一个类。编译器从已锁定的 Log4j Core JAR 读取转换器类，核对加载器、类名、路径和类文件摘要，再收集返回该类的公开静态 `newInstance` 方法。即使类没有公开无参构造方法，或此前已经通过其他路径加入镜像，也会保留全部符合条件的重载。原版 `PatternParser` 仍负责选择重载并通过反射调用。
+
+[依赖图](../src/compiler/client_graph.rs)在处理完已有的服务入口后追加这些工厂方法和类初始化依赖。缓存命中时重新读取原始清单和类文件，并检查类状态、方法入口和汇编方法体。
+
+本地 1.21.1 的插件清单包含 45 个格式转换器，`MapPatternConverter` 有两个重载。类状态记录从 6 个增至 45 个，方法句柄表中的工厂入口从 2 个增至 46 个。逐项比对了 JAR、翻译中间表示、汇编方法体和调用目标，另有 17 个类生成了类初始化方法。首轮复用原有 1,636 个依赖包，在 6 个新包里新增 126 个方法体。
+
+打包版无账号启动执行了 4 轮，每次自动重编均复用 1,641 / 1,642 个包。两次隔离跟踪确认 `DatePatternConverter`、`ThreadNamePatternConverter`、`LevelPatternConverter` 和 `LoggerPatternConverter` 的工厂方法各调用一次且正常返回。原来的类初始化错误没有复现。此时共编入 48 份动态定义，镜像有 507,253 个方法体和 339,985 个调用入口。计时器在准备下一次反射调用时又请求了 1,023 字节的 `LambdaForm$MH` 定义，已保存为第 49 份。主入口仍因缺少 `accessToken` 停在参数检查，2,223 个未解析符号保持不变。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

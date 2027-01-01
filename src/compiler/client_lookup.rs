@@ -221,7 +221,7 @@ impl Roots {
         );
         signed.verify()?;
         result.domains = std::mem::take(&mut providers.domains);
-        result.providers = providers.finish();
+        result.providers = providers.finish()?;
         result.module_providers = module_services.finish()?;
         result.variable_methods = variables.finish();
         for (id, value) in result.early.iter_mut().zip(early) {
@@ -474,6 +474,15 @@ impl Roots {
                     && link.defines(&format!("boom_m{id}_body")),
                 "Missing module provider entry {id} for {}",
                 target.module
+            );
+        }
+        for (owner, ids) in &self.providers.log4j.factories {
+            ensure!(
+                link.reflective.contains(owner)
+                    && !ids.is_empty()
+                    && ids.iter().all(|id| link.defines(&format!("boom_m{id}"))
+                        && link.defines(&format!("boom_m{id}_body"))),
+                "Missing registered Log4j converter factories for {owner}"
             );
         }
         for (owner, id) in &self.providers.log4j.constructors {
