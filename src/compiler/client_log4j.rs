@@ -12,6 +12,10 @@ use std::{
     io::Read,
 };
 
+const CONFIGURATION_FACTORY: &str = "org/apache/logging/log4j/core/config/ConfigurationFactory";
+const TYPE_CONVERTER: &str = "org/apache/logging/log4j/core/config/plugins/convert/TypeConverter";
+const PATTERN_CONVERTER: &str = "org/apache/logging/log4j/core/pattern/PatternConverter";
+
 pub(super) const SOURCE: &str =
     "libraries/org/apache/logging/log4j/log4j-core/2.22.1/log4j-core-2.22.1.jar";
 pub(super) const RESOURCE: &str =
@@ -25,6 +29,10 @@ pub(super) struct Registry {
     pub constructors: BTreeMap<usize, usize>,
     pub converters: BTreeMap<String, String>,
     pub factories: BTreeMap<usize, BTreeSet<usize>>,
+    pub configuration_factories: BTreeMap<String, String>,
+    pub type_converters: BTreeMap<String, String>,
+    pub file_converters: BTreeMap<String, String>,
+    pub configuration_methods: BTreeMap<usize, BTreeSet<usize>>,
 }
 
 // Big-endian counts, DataInputStream UTF strings, two booleans. All
@@ -58,8 +66,7 @@ impl Registry {
         ensure!(bytes.len() <= MAX, "Excessive Log4j registry");
         let mut input = bytes.as_slice();
         let mut groups = BTreeSet::new();
-        let mut keys = BTreeMap::new();
-        let mut converters = BTreeMap::new();
+        let mut registry = Self::default();
         for _ in 0..count(&mut input)? {
             let category = field(&mut input)?;
             ensure!(groups.insert(category), "Repeated Log4j plugin category");
@@ -71,8 +78,11 @@ impl Registry {
                 input.read_exact(&mut flags)?;
                 ensure!(flags.iter().all(|&b| b <= 1), "Invalid Log4j flags");
                 let entries = match category {
-                    "lookup" => &mut keys,
-                    "converter" => &mut converters,
+                    "lookup" => &mut registry.keys,
+                    "converter" => &mut registry.converters,
+                    "configurationfactory" => &mut registry.configuration_factories,
+                    "typeconverter" => &mut registry.type_converters,
+                    "fileconverter" => &mut registry.file_converters,
                     _ => continue,
                 };
                 ensure!(
@@ -85,23 +95,25 @@ impl Registry {
             }
         }
         ensure!(
-            input.is_empty() && !keys.is_empty(),
+            input.is_empty() && !registry.keys.is_empty(),
             "Incomplete Log4j plugin registry"
         );
-        Ok(Self {
-            digest: Some(crate::files::digest_bytes(&bytes).sha256),
-            keys,
-            converters,
-            ..Self::default()
-        })
+        registry.digest = Some(crate::files::digest_bytes(&bytes).sha256);
+        Ok(registry)
     }
 
-    pub fn converter_sources<R: Read + std::io::Seek>(
+    pub fn plugin_sources<R: Read + std::io::Seek>(
         &self,
         archive: &mut zip::ZipArchive<R>,
     ) -> Result<BTreeMap<String, String>> {
         let mut sources = BTreeMap::new();
-        for name in self.converters.values() {
+        for name in self
+            .converters
+            .values()
+            .chain(self.configuration_factories.values())
+            .chain(self.type_converters.values())
+            .chain(self.file_converters.values())
+        {
             if sources.contains_key(name) {
                 continue;
             }
@@ -109,32 +121,62 @@ impl Registry {
             let member = archive.by_name(&format!("{name}.class"))?;
             const MAX: u64 = 1024 * 1024;
             let size = member.size();
-            ensure!(
-                (1..=MAX).contains(&size),
-                "Invalid Log4j converter class size"
-            );
+            ensure!((1..=MAX).contains(&size), "Invalid Log4j plugin class size");
             member.take(MAX + 1).read_to_end(&mut data)?;
-            ensure!(
-                data.len() as u64 == size,
-                "Truncated Log4j converter {name}"
-            );
+            ensure!(data.len() as u64 == size, "Truncated Log4j plugin {name}");
             sources.insert(name.clone(), crate::files::digest_bytes(&data).sha256);
         }
         Ok(sources)
     }
 
-    // PatternParser uses getDeclaredMethods and selects an overload at runtime.
-    // Do not assume a default constructor, pick a signature or eagerly run code.
-    pub fn capture_converter(&mut self, h: &Header, digest: &str) -> Result<()> {
+    // A plugin may have several aliases. Keep its declaration once and leave
+    // selection, optional dependencies and activation to the original code.
+    pub fn capture_plugin(&mut self, h: &Header, digest: &str) -> Result<()> {
+        let contains = |names: &BTreeMap<String, String>| names.values().any(|n| n == &h.name);
+        let pattern = contains(&self.converters);
+        let file = contains(&self.file_converters);
+        let config = contains(&self.configuration_factories);
+        let convert = contains(&self.type_converters);
         ensure!(
-            Self::original(&h.name, &h.origin)
+            (pattern || file || config || convert)
+                && Self::original(&h.name, &h.origin)
                 && h.origin.sha256 == digest
                 && h.diagnostic.is_none()
                 && h.access & 0x601 == 1
-                && self.converters.values().any(|n| n == &h.name),
-            "Invalid Log4j converter source for {}",
+                && !self.factories.contains_key(&h.class_id)
+                && !self.configuration_methods.contains_key(&h.class_id),
+            "Invalid or duplicate Log4j plugin source for {}",
             h.name
         );
+        let mut entries = BTreeSet::new();
+        if config || convert {
+            // These are the direct provider contracts in the locked Core JAR.
+            ensure!(
+                (!config || h.superclass == CONFIGURATION_FACTORY)
+                    && (!convert || h.interfaces.iter().any(|i| i == TYPE_CONVERTER)),
+                "Different Log4j configuration plugin type for {}",
+                h.name
+            );
+            let ctor = super::client_services::constructor(h.access, &h.methods)
+                .with_context(|| format!("Missing Log4j plugin constructor for {}", h.name))?;
+            entries.insert(ctor);
+        }
+        if file {
+            entries.extend(Self::factory_methods(h, true)?);
+        }
+        if pattern {
+            self.factories
+                .insert(h.class_id, Self::factory_methods(h, false)?);
+        }
+        if !entries.is_empty() {
+            self.configuration_methods.insert(h.class_id, entries);
+        }
+        Ok(())
+    }
+
+    // PatternParser uses getDeclaredMethods and selects an overload at runtime.
+    // The file date factory declares the PatternConverter interface as its result.
+    fn factory_methods(h: &Header, file: bool) -> Result<BTreeSet<usize>> {
         let mut methods = BTreeSet::new();
         let mut signatures = BTreeSet::new();
         for m in &h.methods {
@@ -142,7 +184,8 @@ impl Registry {
                 continue;
             }
             let ty = MethodType::parse(&m.descriptor)?;
-            if !matches!(ty.result, JavaType::Object(ref name) if name == &h.name) {
+            if !matches!(ty.result, JavaType::Object(ref name) if name == &h.name || (file && name == PATTERN_CONVERTER))
+            {
                 continue;
             }
             ensure!(
@@ -155,12 +198,11 @@ impl Registry {
             );
         }
         ensure!(
-            !methods.is_empty() && !self.factories.contains_key(&h.class_id),
-            "Missing or duplicate Log4j converter {}",
+            !methods.is_empty(),
+            "Missing Log4j converter factory for {}",
             h.name
         );
-        self.factories.insert(h.class_id, methods);
-        Ok(())
+        Ok(methods)
     }
 
     pub fn declared(&self, name: &str, origin: &ClassOrigin) -> bool {
@@ -287,7 +329,7 @@ mod tests {
         let bytes = registry(&[
             ("lookup", &[("time", "pkg.Clock")]),
             ("converter", &[("time", "pkg.Time"), ("alias", "pkg.Time")]),
-            ("fileconverter", &[("other", "pkg.Other")]),
+            ("core", &[("other", "pkg.Other")]),
         ]);
         let mut parsed = Registry::read(bytes.as_slice())?;
         assert_eq!(parsed.keys.len(), 1);
@@ -296,21 +338,21 @@ mod tests {
         z.start_file("pkg/Time.class", zip::write::SimpleFileOptions::default())?;
         z.write_all(b"class data")?;
         let mut jar = zip::ZipArchive::new(z.finish()?)?;
-        let sources = parsed.converter_sources(&mut jar)?;
+        let sources = parsed.plugin_sources(&mut jar)?;
         assert_eq!(sources.len(), 1);
         let h = converter();
         let digest = &sources[&h.name];
-        parsed.capture_converter(&h, digest)?;
+        parsed.capture_plugin(&h, digest)?;
         assert!(!parsed.declared(&h.name, &h.origin));
         assert_eq!(
             parsed.factories,
             BTreeMap::from([(17, BTreeSet::from([90, 91]))])
         );
-        assert!(parsed.capture_converter(&h, digest).is_err());
+        assert!(parsed.capture_plugin(&h, digest).is_err());
         parsed
             .converters
             .insert("missing".into(), "pkg/Missing".into());
-        assert!(parsed.converter_sources(&mut jar).is_err());
+        assert!(parsed.plugin_sources(&mut jar).is_err());
         Ok(())
     }
 
@@ -323,18 +365,111 @@ mod tests {
         let mut parsed = Registry::read(bytes.as_slice())?;
         let mut h = converter();
         let digest = h.origin.sha256.clone();
-        assert!(parsed.capture_converter(&h, "changed").is_err());
+        assert!(parsed.capture_plugin(&h, "changed").is_err());
         h.origin.source_id = "another.jar".into();
-        assert!(parsed.capture_converter(&h, &digest).is_err());
+        assert!(parsed.capture_plugin(&h, &digest).is_err());
         h = converter();
         h.methods[1].code_sha256 = None;
-        assert!(parsed.capture_converter(&h, &digest).is_err());
+        assert!(parsed.capture_plugin(&h, &digest).is_err());
         h = converter();
         h.methods[0].descriptor = h.methods[1].descriptor.clone();
-        assert!(parsed.capture_converter(&h, &digest).is_err());
+        assert!(parsed.capture_plugin(&h, &digest).is_err());
         h.methods.drain(0..2);
-        assert!(parsed.capture_converter(&h, &digest).is_err());
+        assert!(parsed.capture_plugin(&h, &digest).is_err());
         assert!(parsed.factories.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn configuration_plugins_bind_only_their_public_default_constructor() -> Result<()> {
+        use super::super::batch_catalog::MethodHeader;
+        for category in ["configurationfactory", "typeconverter"] {
+            let bytes = registry(&[
+                ("lookup", &[("x", "pkg.Other")]),
+                (category, &[("x", "pkg.Time"), ("alias", "pkg.Time")]),
+            ]);
+            let mut registry = Registry::read(bytes.as_slice())?;
+            let mut h = converter();
+            let digest = h.origin.sha256.clone();
+            h.methods.push(MethodHeader {
+                id: 99,
+                name: "<init>".into(),
+                descriptor: "()V".into(),
+                access: 1,
+                code_sha256: Some("code".into()),
+            });
+            assert!(registry.capture_plugin(&h, &digest).is_err());
+            match category {
+                "configurationfactory" => h.superclass = CONFIGURATION_FACTORY.into(),
+                _ => h.interfaces.push(TYPE_CONVERTER.into()),
+            }
+            for (access, desc) in [(2, "()V"), (1, "(I)V"), (9, "()V")] {
+                let m = h.methods.last_mut().unwrap();
+                m.access = access;
+                m.descriptor = desc.into();
+                assert!(registry.capture_plugin(&h, &digest).is_err());
+            }
+            h.methods.last_mut().unwrap().access = 1;
+            assert!(registry.capture_plugin(&h, "other").is_err());
+            registry.capture_plugin(&h, &digest)?;
+            assert_eq!(
+                registry.configuration_methods,
+                BTreeMap::from([(17, BTreeSet::from([99]))])
+            );
+            assert!(registry.factories.is_empty() && registry.constructors.is_empty());
+            assert!(registry.capture_plugin(&h, &digest).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_pattern_factories_can_return_the_pattern_converter_interface() -> Result<()> {
+        let mut h = converter();
+        let digest = h.origin.sha256.clone();
+        h.methods[0].descriptor = format!("([Ljava/lang/String;)L{PATTERN_CONVERTER};");
+        h.methods.truncate(1);
+        for category in ["converter", "fileconverter"] {
+            let bytes = registry(&[
+                ("lookup", &[("x", "pkg.Other")]),
+                (category, &[("time", "pkg.Time")]),
+            ]);
+            let mut r = Registry::read(bytes.as_slice())?;
+            if category == "converter" {
+                assert!(r.capture_plugin(&h, &digest).is_err());
+                continue;
+            }
+            r.capture_plugin(&h, &digest)?;
+            assert_eq!(r.configuration_methods[&17], BTreeSet::from([90]));
+            assert!(r.factories.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn configuration_categories_have_independent_names_and_require_the_original_classes()
+    -> Result<()> {
+        use std::io::{Cursor, Write};
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("pkg/Time.class", zip::write::SimpleFileOptions::default())?;
+        writer.write_all(b"class data")?;
+        let mut z = zip::ZipArchive::new(writer.finish()?)?;
+        let bytes = registry(&[
+            ("lookup", &[("same", "pkg.Clock")]),
+            ("configurationfactory", &[("same", "pkg.Time")]),
+            ("typeconverter", &[("same", "pkg.Time")]),
+            ("fileconverter", &[("same", "pkg.Time")]),
+        ]);
+        let mut r = Registry::read(bytes.as_slice())?;
+        assert_eq!(r.plugin_sources(&mut z)?.len(), 1);
+        r.type_converters.insert("new".into(), "pkg/Missing".into());
+        assert!(r.plugin_sources(&mut z).is_err());
+        for group in ["configurationfactory", "typeconverter", "fileconverter"] {
+            let duplicate = registry(&[
+                ("lookup", &[("a", "pkg.A")]),
+                (group, &[("x", "pkg.Time"), ("x", "pkg.Time")]),
+            ]);
+            assert!(Registry::read(duplicate.as_slice()).is_err());
+        }
         Ok(())
     }
 

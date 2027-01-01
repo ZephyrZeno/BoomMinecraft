@@ -252,12 +252,16 @@ impl LinkInputs {
             }
             needed.retain(|id| seen.insert(*id));
         }
-        if needed.is_empty() {
-            // Converters are invoked reflectively, including classes whose
-            // static fields or constructors are already in an earlier pack.
-            for (&owner, factories) in &lookup.providers.log4j.factories {
+        // Keep each earlier group and its transitive dependencies in place.
+        // A class may already be reachable but lack a reflective entry.
+        let plugins = &lookup.providers.log4j;
+        for roots in [&plugins.factories, &plugins.configuration_methods] {
+            if !needed.is_empty() {
+                break;
+            }
+            for (&owner, methods) in roots {
                 self.reflective.insert(owner);
-                needed.extend(factories.iter().copied());
+                needed.extend(methods.iter().copied());
                 if classes.insert(owner) {
                     needed.extend(init(owner)?);
                 }
@@ -1392,12 +1396,19 @@ mod tests {
         );
         roots.providers.log4j.factories =
             BTreeMap::from([(5, Ids::from([50, 51])), (6, Ids::from([60, 61]))]);
+        roots.providers.log4j.configuration_methods =
+            BTreeMap::from([(6, Ids::from([63])), (7, Ids::from([70]))]);
         let mut link = LinkInputs::default();
         link.reflective.insert(5);
         let mut seen = Ids::from([50, 60]);
         let mut classes = Ids::from([5]);
         let mut inits = vec![];
-        for expected in [Ids::from([40, 42]), Ids::from([51, 61, 62]), Ids::new()] {
+        for expected in [
+            Ids::from([40, 42]),
+            Ids::from([51, 61, 62]),
+            Ids::from([63, 70, 72]),
+            Ids::new(),
+        ] {
             let mut needed = Ids::new();
             link.extend_reflection(
                 &roots,
@@ -1412,8 +1423,8 @@ mod tests {
             )?;
             assert_eq!(needed, expected);
         }
-        assert_eq!(inits, [4, 6]);
-        assert_eq!(link.reflective, Ids::from([4, 5, 6]));
+        assert_eq!(inits, [4, 6, 7]);
+        assert_eq!(link.reflective, Ids::from([4, 5, 6, 7]));
         Ok(())
     }
 

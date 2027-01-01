@@ -476,13 +476,18 @@ impl Roots {
                 target.module
             );
         }
-        for (owner, ids) in &self.providers.log4j.factories {
+        let plugins = &self.providers.log4j;
+        for (owner, ids) in plugins
+            .factories
+            .iter()
+            .chain(&plugins.configuration_methods)
+        {
             ensure!(
                 link.reflective.contains(owner)
                     && !ids.is_empty()
                     && ids.iter().all(|id| link.defines(&format!("boom_m{id}"))
                         && link.defines(&format!("boom_m{id}_body"))),
-                "Missing registered Log4j converter factories for {owner}"
+                "Missing registered Log4j plugin entries for {owner}"
             );
         }
         for (owner, id) in &self.providers.log4j.constructors {

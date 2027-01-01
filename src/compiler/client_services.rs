@@ -74,7 +74,7 @@ pub(super) struct Scan {
     result: Providers,
     visible: BTreeSet<String>,
     candidates: BTreeMap<String, Candidate>,
-    pending_converters: BTreeMap<String, String>,
+    pending_plugins: BTreeMap<String, String>,
 }
 
 struct Candidate {
@@ -118,7 +118,7 @@ impl Scan {
                     );
                     drop(member);
                     scan.result.log4j = client_log4j::Registry::read(z.by_index(i)?)?;
-                    scan.pending_converters = scan.result.log4j.converter_sources(&mut z)?;
+                    scan.pending_plugins = scan.result.log4j.plugin_sources(&mut z)?;
                     continue;
                 }
                 let Some(service) = member
@@ -146,9 +146,9 @@ impl Scan {
         if h.origin.loader != LOADERS[2] {
             return Ok(());
         }
-        if let Some(digest) = self.pending_converters.get(&h.name) {
-            self.result.log4j.capture_converter(h, digest)?;
-            self.pending_converters.remove(&h.name);
+        if let Some(digest) = self.pending_plugins.get(&h.name) {
+            self.result.log4j.capture_plugin(h, digest)?;
+            self.pending_plugins.remove(&h.name);
         }
         if h.diagnostic.is_some() {
             return Ok(());
@@ -184,8 +184,8 @@ impl Scan {
         Ok(())
     }
     pub fn finish(mut self) -> Result<Providers> {
-        if let Some(missing) = self.pending_converters.keys().next() {
-            anyhow::bail!("Missing registered Log4j converter {missing}");
+        if let Some(missing) = self.pending_plugins.keys().next() {
+            anyhow::bail!("Missing registered Log4j plugin {missing}");
         }
         for (name, c) in self.candidates {
             if c.parents.iter().any(|p| !self.visible.contains(p)) {
@@ -249,9 +249,9 @@ mod tests {
         assert_eq!(constructor(0x21, &[m]), None);
     }
     #[test]
-    fn missing_converter_prevents_cache_replay() {
+    fn missing_plugin_prevents_cache_replay() {
         let mut scan = Scan::default();
-        scan.pending_converters
+        scan.pending_plugins
             .insert("pkg/Time".into(), "digest".into());
         assert!(scan.finish().is_err());
     }
