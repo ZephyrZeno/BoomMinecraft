@@ -836,6 +836,14 @@ JDK 21 的 `DirectMethodHandle$Holder.newInvokeSpecial` 先分配对象，再通
 
 单独跟踪计时器初始化时，十次都观察到 `checkReceiver`、`RuntimeImpl.getStartTime` 和接口调用正常返回。三次额外跟踪均定位到同一缺口。JDK 通过方法句柄调用的 `ValueConversions.boxLong(long)` 没有进入编译目标表，日志策略的 `initStartTime` 尚未返回。无账号 `Main` 依旧停在必填参数检查，尚未进入主菜单。
 
+### JDK 通过方法句柄查找的类型转换
+
+JDK 的 `ValueConversions` 在运行时拼接方法名，再按签名查找静态方法。[BoomAOT](../src/compiler/client_lookup.rs)现在从 `java.base` 的原始类中核对 8 个装箱、16 个拆箱、56 个基本类型互转方法和 1 个忽略返回值的方法。它会拒绝来源、签名、访问标记或方法体不符的定义。缓存复用时重新核对方法编号及汇编符号。
+
+本次启动复用 1,659 个依赖包，新增 2 个。81 个方法和 2 个间接依赖均生成汇编方法体，其中 42 个转换方法匹配当前静态方法句柄调用点。十次隔离跟踪中，`boxLong`、`initStartTime` 和 `OnStartupTriggeringPolicy` 类初始化均正常返回。`createPolicy` 仍未执行。后续拆箱适配需要生成具名类 `BoundMethodHandle$Species_LI`。六次跟踪捕获的类文件均为 2,697 字节，内容一致。日志配置仍未完成。
+
+580 项单元测试、14 项 Windows 原生集成测试和启动器自检通过。无账号 `Main` 仍停在必填参数检查。此次增加的是 JDK 方法，原版客户端的汇编覆盖仍为 68,224 / 71,190 个方法，客户端及其依赖仍有 2,203 个未解析符号，其中 122 个涉及 Vulkan。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

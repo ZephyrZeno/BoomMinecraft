@@ -16,6 +16,46 @@ use zip::ZipArchive;
 
 type Ids = BTreeSet<usize>;
 
+const VALUE_CONVERSIONS: &str = "sun/invoke/util/ValueConversions";
+
+// ValueConversions constructs the names passed to Lookup.findStatic at run
+// time. The wrapper suffix differs from the primitive name for int and char.
+// Keep exact JDK descriptors here, before MethodHandle's basic type erasure.
+fn conversion_signatures() -> Vec<(String, String)> {
+    const TYPES: [(&str, &str, &str); 8] = [
+        ("Z", "Boolean", "Boolean"),
+        ("B", "Byte", "Byte"),
+        ("C", "Char", "Character"),
+        ("S", "Short", "Short"),
+        ("I", "Int", "Integer"),
+        ("J", "Long", "Long"),
+        ("F", "Float", "Float"),
+        ("D", "Double", "Double"),
+    ];
+    let mut signatures = vec![("ignore".into(), "(Ljava/lang/Object;)V".into())];
+    for (src, primitive, wrapper) in TYPES {
+        signatures.push((
+            format!("box{wrapper}"),
+            format!("({src})Ljava/lang/{wrapper};"),
+        ));
+        signatures.push((
+            format!("unbox{wrapper}"),
+            format!("(Ljava/lang/{wrapper};){src}"),
+        ));
+        signatures.push((
+            format!("unbox{wrapper}"),
+            format!("(Ljava/lang/Object;Z){src}"),
+        ));
+        let from = primitive.to_ascii_lowercase();
+        for (dst, to, _) in TYPES {
+            if src != dst {
+                signatures.push((format!("{from}To{to}"), format!("({src}){dst}")));
+            }
+        }
+    }
+    signatures
+}
+
 // Method initializes its AccessibleObject superclass. That superclass installs
 // JavaLangReflectAccess before ReflectionFactory reads it for the first time.
 pub(super) const EARLY: [&str; 8] = [
@@ -46,6 +86,7 @@ pub(super) struct Roots {
     pub hidden_methods: Ids,
     pub holder_methods: Ids,
     pub species_factories: Ids,
+    pub value_conversions: Ids,
     pub certificate_extensions: Ids,
     pub variable_methods: Ids,
     #[serde(
@@ -72,6 +113,7 @@ impl Default for Roots {
             hidden_methods: Ids::new(),
             holder_methods: Ids::new(),
             species_factories: Ids::new(),
+            value_conversions: Ids::new(),
             certificate_extensions: Ids::new(),
             variable_methods: Ids::new(),
             callbacks: [0; client_process::CALLBACKS.len()],
@@ -243,6 +285,9 @@ impl Roots {
                     }
                 }
                 variables.capture(&h);
+                if h.name == VALUE_CONVERSIONS {
+                    result.capture_conversions(&h)?;
+                }
                 // These JDK-generated entry points are stored in LambdaForm.vmentry.
                 // No invokestatic in the ordinary dependency graph names them.
                 if h.origin.source_id == "jdk:java.base" && super::client_poly::holder(&h.name) {
@@ -283,6 +328,10 @@ impl Roots {
             result.load_class.is_some(),
             "Missing ClassLoader.loadClass(String)"
         );
+        ensure!(
+            !result.value_conversions.is_empty(),
+            "Missing JDK ValueConversions"
+        );
         signed.verify()?;
         result.domains = std::mem::take(&mut providers.domains);
         result.providers = providers.finish()?;
@@ -298,6 +347,36 @@ impl Roots {
             ensure!(distinct.insert(*id), "Duplicate bootstrap thread callback");
         }
         Ok(result)
+    }
+
+    fn capture_conversions(&mut self, h: &Header) -> Result<()> {
+        ensure!(
+            h.name == VALUE_CONVERSIONS
+                && h.origin.source_id == "jdk:java.base"
+                && h.origin.loader == "bootstrap"
+                && h.origin.generated.is_none()
+                && self.value_conversions.is_empty(),
+            "Unexpected ValueConversions source"
+        );
+        let mut ids = Ids::new();
+        for (name, desc) in conversion_signatures() {
+            let mut matches = h
+                .methods
+                .iter()
+                .filter(|m| m.name == name && m.descriptor == desc);
+            let m = matches
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("Missing ValueConversions.{name}{desc}"))?;
+            ensure!(
+                matches.next().is_none()
+                    && m.access == 8
+                    && m.code_sha256.is_some()
+                    && ids.insert(m.id),
+                "Invalid ValueConversions.{name}{desc}"
+            );
+        }
+        self.value_conversions = ids;
+        Ok(())
     }
 
     // ClassSpecializer links these JDK factories by MethodType. Retain the
@@ -444,6 +523,14 @@ impl Roots {
                     .filter(|id| seen.insert(*id)),
             );
         }
+        if needed.is_empty() {
+            needed.extend(
+                self.value_conversions
+                    .iter()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
     }
 
     pub(super) fn verify_map(
@@ -577,6 +664,12 @@ impl Roots {
             ensure!(
                 link.defines(&format!("boom_m{id}")) && link.defines(&format!("boom_m{id}_body")),
                 "Missing signed-client certificate extension constructor {id}"
+            );
+        }
+        for &id in &self.value_conversions {
+            ensure!(
+                super::client_poly::compiled(link, id),
+                "Missing compiled ValueConversions method {id}"
             );
         }
         for id in &self.species_factories {
@@ -728,6 +821,86 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    fn conversions() -> Header {
+        let mut h = locale_header(4, VALUE_CONVERSIONS, "java/lang/Object", false);
+        h.methods = conversion_signatures()
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, desc))| method(100 + i, &name, &desc, 8))
+            .collect();
+        h
+    }
+
+    #[test]
+    fn conversion_roots_preserve_wrapper_overloads_and_primitive_pairs() -> Result<()> {
+        let mut h = conversions();
+        for (name, desc) in [
+            ("boxLong", "(J)Ljava/lang/Long;"),
+            ("boxInteger", "(I)Ljava/lang/Integer;"),
+            ("unboxCharacter", "(Ljava/lang/Character;)C"),
+            ("unboxCharacter", "(Ljava/lang/Object;Z)C"),
+            ("charToInt", "(C)I"),
+            ("intToChar", "(I)C"),
+            ("booleanToDouble", "(Z)D"),
+            ("ignore", "(Ljava/lang/Object;)V"),
+        ] {
+            assert!(
+                h.methods
+                    .iter()
+                    .any(|m| m.name == name && m.descriptor == desc)
+            );
+        }
+        h.methods.reverse();
+        h.methods.push(method(
+            181,
+            "ignore",
+            "()Ljava/lang/invoke/MethodHandle;",
+            9,
+        ));
+        h.methods.push(method(182, "longToLong", "(J)J", 8));
+        let mut roots = Roots::default();
+        roots.capture_conversions(&h)?;
+        assert_eq!(roots.value_conversions, (100..181).collect());
+        assert!(roots.capture_conversions(&h).is_err());
+        let cached: Roots = serde_json::from_value(serde_json::to_value(&roots)?)?;
+        let mut seen = Ids::from([0, 101]);
+        let mut needed = Ids::from([1]);
+        cached.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([1]));
+        needed.clear();
+        cached.extend(&mut needed, &mut seen);
+        assert_eq!(needed, (100..181).filter(|&i| i != 101).collect());
+        needed.clear();
+        cached.extend(&mut needed, &mut seen);
+        assert!(needed.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn conversion_scan_rejects_incomplete_or_untrusted_sources_atomically() {
+        let invalid: &[fn(&mut Header)] = &[
+            |h| h.name.push('X'),
+            |h| h.origin.loader = "application".into(),
+            |h| h.origin.source_id = "jdk:java.management".into(),
+            |h| h.methods.last_mut().unwrap().descriptor = "(I)I".into(),
+            |h| h.methods[1].access = 0,
+            |h| h.methods[1].access = 0x108,
+            |h| h.methods[1].code_sha256 = None,
+            |h| h.methods[1].id = h.methods[0].id,
+            |h| {
+                h.methods
+                    .push(method(200, "boxLong", "(J)Ljava/lang/Long;", 8))
+            },
+        ];
+        for change in invalid {
+            let mut h = conversions();
+            change(&mut h);
+            let mut roots = Roots::default();
+            assert!(roots.capture_conversions(&h).is_err());
+            assert!(roots.value_conversions.is_empty());
+        }
     }
 
     #[test]
