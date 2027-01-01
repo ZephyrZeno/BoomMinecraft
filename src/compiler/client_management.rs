@@ -12,7 +12,7 @@ use std::{collections::BTreeSet, fmt::Write as _};
 pub(super) const OWNER: &str = "sun/management/VMManagementImpl";
 pub(super) const SOURCE: &str = "jdk:java.management";
 pub(super) const SERVICE: (&str, &str) = ("boom_management_interface", "boom_management_service");
-pub(super) const SPECS: [Spec; 7] = [
+pub(super) const SPECS: [Spec; 10] = [
     (OWNER, "getVersion0", "()Ljava/lang/String;", 0x10a, 0),
     (OWNER, "initOptionalSupportFields", "()V", 0x10a, 1),
     (OWNER, "getProcessId", "()I", 0x102, 2),
@@ -20,6 +20,15 @@ pub(super) const SPECS: [Spec; 7] = [
     (OWNER, "getStartupTime", "()J", 0x101, 4),
     (OWNER, "getUptime0", "()J", 0x102, 5),
     (OWNER, "getAvailableProcessors", "()I", 0x101, 6),
+    (
+        OWNER,
+        "isThreadContentionMonitoringEnabled",
+        "()Z",
+        0x101,
+        7,
+    ),
+    (OWNER, "isThreadCpuTimeEnabled", "()Z", 0x101, 8),
+    (OWNER, "isThreadAllocatedMemoryEnabled", "()Z", 0x101, 9),
 ];
 
 // The bit positions belong to the provider, the physical cells to the JDK.

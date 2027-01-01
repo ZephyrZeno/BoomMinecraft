@@ -14,6 +14,7 @@ boom_management_interface DWORD 0544D474Dh,1,020040000h,0
  QWORD OFFSET mgmt_version,OFFSET mgmt_init_optional,OFFSET mgmt_pid
  QWORD OFFSET mgmt_vm_args,OFFSET mgmt_start_time,OFFSET mgmt_uptime
  QWORD OFFSET boom_processor_count
+ QWORD OFFSET mgmt_contention_enabled,OFFSET mgmt_cpu_enabled,OFFSET mgmt_allocated_enabled
 .data
 ALIGN 8
 PUBLIC boom_management_epoch
@@ -21,6 +22,10 @@ PUBLIC boom_management_epoch
 ; 0 cold, 1 initializing, 2 ready. The following DWORD is the VM option count.
 boom_management_epoch DWORD 0,0
  QWORD 0,0
+; Active instrumentation belongs to the VM, not to the Java receiver.
+; Bits follow the capability word in boom_management_interface. No thread
+; monitors are enabled on startup. Module load/unload leaves this word alone.
+mgmt_enabled DWORD 0
 .code
 
 ; Invoked once by the main image owner, before any Java code runs.
@@ -136,7 +141,7 @@ boom_management_service PROC FRAME
  lea rax,boom_management_interface
  cmp r8,rax
  jne mgv_bad
- cmp edi,6
+ cmp edi,9
  ja mgv_bad
  cmp DWORD PTR [boom_management_epoch],2
  jne mgv_unloaded
@@ -216,6 +221,37 @@ mgmt_init_optional PROC PRIVATE
  xor eax,eax
  ret
 mgmt_init_optional ENDP
+
+; Check the enabled state separately from support. Either current-thread
+; or other-thread CPU accounting can enable the shared CPU-time query.
+mgmt_contention_enabled PROC PRIVATE
+ mov edx,02h
+ jmp mgmt_monitor_enabled
+mgmt_contention_enabled ENDP
+mgmt_cpu_enabled PROC PRIVATE
+ mov edx,0Ch
+ jmp mgmt_monitor_enabled
+mgmt_cpu_enabled ENDP
+mgmt_allocated_enabled PROC PRIVATE
+ mov edx,40h
+ jmp mgmt_monitor_enabled
+mgmt_allocated_enabled ENDP
+mgmt_monitor_enabled PROC PRIVATE
+ and edx,DWORD PTR [mgmt_enabled]
+ mov eax,DWORD PTR [boom_management_interface+12]
+ not eax
+ test eax,edx
+ jnz mgmt_inconsistent
+ xor eax,eax
+ test edx,edx
+ setnz al
+ ret
+mgmt_inconsistent:
+ ; A broken provider must not report an unsupported monitor as active.
+ mov DWORD PTR [rcx],20
+ xor eax,eax
+ ret
+mgmt_monitor_enabled ENDP
 
 mgmt_pid PROC PRIVATE
  jmp GetCurrentProcessId

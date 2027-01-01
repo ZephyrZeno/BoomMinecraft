@@ -82,3 +82,37 @@ fn client_libraries_match_full_names_and_release_independent_pins() -> Result<()
     let fixture = include_str!("fixtures/client_management.asm").replace("@CASES@", &cases);
     client_x64::run("verify_client_libraries", &format!("{assembly}\n{fixture}"))
 }
+
+#[test]
+fn thread_monitor_queries_validate_the_receiver_and_vm_state() -> Result<()> {
+    // Exercise the shipped table with its real capabilities, then with
+    // selectable monitors so support alone cannot satisfy an enabled query.
+    for supported in [0u32, 0x4e] {
+        let provider = include_str!("../native/providers/management.asm.inc")
+            .lines()
+            .filter(|line| {
+                !line.starts_with("EXTERN ") || line.starts_with("EXTERN GetCurrentProcessId:")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace(
+                "0544D474Dh,1,020040000h,0",
+                &format!("0544D474Dh,1,020040000h,{supported}"),
+            );
+        let mut cases = String::new();
+        for active in [0u32, 2, 4, 8, 12, 64, 0x4e] {
+            for (op, mask) in [(7, 2), (8, 12), (9, 64)] {
+                let inconsistent = active & mask & !supported != 0;
+                let value = u32::from(!inconsistent && active & mask != 0);
+                let status = if inconsistent { 20 } else { 0 };
+                writeln!(
+                    cases,
+                    " mov DWORD PTR [mgmt_enabled],{active}\n mov DWORD PTR [ctx],0\n mov r9d,{op}\n call query_monitor\n cmp rax,{value}\n jne failed\n cmp DWORD PTR [ctx],{status}\n jne failed"
+                )?;
+            }
+        }
+        let fixture = include_str!("fixtures/client_monitors.asm").replace("@CASES@", &cases);
+        client_x64::run("verify_thread_monitors", &format!("{provider}\n{fixture}"))?;
+    }
+    Ok(())
+}

@@ -1076,6 +1076,29 @@ impl Observation {
         word.matched & slot_bit(slot) != 0
     }
 
+    // A completed LambdaForm can take different argument conversion paths
+    // on the next run. Proxy, species and injected classes have other hosts.
+    pub(super) fn initialized_form(&self, plan: &Plan) -> bool {
+        std::iter::once(&self.low)
+            .chain(&self.additional_words)
+            .enumerate()
+            .any(|(i, word)| {
+                let mut bits = word.initialized;
+                while bits != 0 {
+                    let slot = i * 32 + bits.trailing_zeros() as usize;
+                    if slot < plan.forms.len()
+                        && !plan.proxies.entries.contains_key(&slot)
+                        && !plan.species.entries.contains_key(&slot)
+                        && !plan.invokers.contains_key(&slot)
+                    {
+                        return true;
+                    }
+                    bits &= bits - 1;
+                }
+                false
+            })
+    }
+
     pub(super) fn masks(&self) -> (String, String) {
         let text = |select: fn(&Word) -> u32| {
             let mut hex = String::new();
@@ -2251,6 +2274,32 @@ pub(super) mod tests {
                     .queued
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn timer_sampling_requires_an_initialized_method_handle_across_usage_words() -> Result<()> {
+        let last = 129;
+        let b = fixture();
+        let sources = Sources {
+            bytes: vec![b; last + 1],
+            ..Default::default()
+        };
+        let mut plan = Plan {
+            forms: sources.fingerprints(),
+            ..Default::default()
+        };
+        let mut data = trailer(0, 0, &[]);
+        let at = 8 + 8 * (last / 32);
+        data[at] = 2;
+        let matched = Pending::default().observe(&data, &plan, &sources, false)?;
+        assert!(!matched.initialized_form(&plan));
+        data[at + 4] = 2;
+        let initialized = Pending::default().observe(&data, &plan, &sources, false)?;
+        assert!(initialized.initialized_form(&plan));
+        let (proxy, _, _) = proxy::Entry::parse(&proxy::tests::fixture())?;
+        plan.proxies.entries.insert(last, proxy);
+        assert!(!initialized.initialized_form(&plan));
         Ok(())
     }
 

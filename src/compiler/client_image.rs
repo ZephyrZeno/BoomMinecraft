@@ -948,7 +948,8 @@ fn validate_route(selector: &str, stop: &Stop) -> Result<()> {
 }
 
 // Different runs of the same timer initializer can generate several distinct
-// argument conversion forms. Bound both total work and consecutive repeats.
+// argument conversion forms. Bound both total work and consecutive runs
+// without a new definition, even when another native is reached first.
 // Main is never replayed and every child uses the same linked slot map.
 const TIMER_REPLAYS: usize = 9;
 const TIMER_REPEATS: usize = 3;
@@ -979,30 +980,39 @@ fn initializer_checks(
         );
         let record = json!({"target":target,"isolated":true,"main_invoked":false,
             "completed":result.exit==91,"hidden_forms":observation,"stop":result});
-        Ok((record, observation))
+        // A run may use existing forms and reach a different missing native
+        // before another run needs a new conversion. Never replay a failed
+        // definition, a failed shutdown, or a completed initializer this way.
+        let alternate = result.exit == 86
+            && result.cleanup_error.is_none()
+            && observation.requested.is_none()
+            && result
+                .missing
+                .as_deref()
+                .and_then(method_id)
+                .is_some_and(|id| id != plan.native.1 && id != plan.proxies.native.1)
+            && observation.initialized_form(plan);
+        Ok((record, observation, alternate))
     };
     let [log, switch, timer] = targets;
     let mut primary = Vec::with_capacity(3);
     let mut replays = Vec::new();
     for (selector, target) in [("L", log), ("S", switch), ("T", timer)] {
-        let (record, first) = check(selector, target, pending)?;
+        let (record, first, alternate) = check(selector, target, pending)?;
         primary.push(record);
-        if selector != "T" || !rebuild || !first.queued {
+        if selector != "T" || !rebuild || !(first.queued || alternate) {
             continue;
         }
         let forms =
             first.proxy.is_none() && first.lookup_class.is_none() && first.species.is_none();
-        let mut accepted = vec![first.requested.context("Missing initial definition")?];
+        let mut accepted: Vec<_> = first.requested.into_iter().collect();
         let mut repeats = 0;
         for _ in 0..TIMER_REPLAYS {
             if !pending.has_capacity(plan) {
                 break;
             }
-            let (record, next) = check(selector, target, pending)?;
+            let (record, next, alternate) = check(selector, target, pending)?;
             replays.push(record);
-            let Some(request) = next.requested else {
-                break;
-            };
             if next.queued {
                 // Only plain method-handle forms are independent of proxy
                 // names and lookup hosts. Keep a route change as the last sample.
@@ -1013,15 +1023,19 @@ fn initializer_checks(
                 {
                     break;
                 }
-                accepted.push(request);
+                accepted.push(next.requested.context("Missing queued definition")?);
                 repeats = 0;
-            } else if accepted.contains(&request) {
+            } else if (forms && alternate)
+                || next
+                    .requested
+                    .as_ref()
+                    .is_some_and(|r| accepted.contains(r))
+            {
                 repeats += 1;
                 if repeats == TIMER_REPEATS {
                     break;
                 }
             } else {
-                // A different, unaccepted request needs its own diagnostic.
                 break;
             }
         }
@@ -1611,8 +1625,21 @@ mod tests {
     ) -> Result<(Vec<Value>, Vec<Value>, Vec<FileDigest>)> {
         let dir = tempfile::tempdir()?;
         let identity = "b".repeat(64);
-        let sources = client_hidden::Sources::read(dir.path(), &identity)?;
+        let mut sources = client_hidden::Sources::read(dir.path(), &identity)?;
         let mut plan = client_hidden::Plan::default();
+        if requests.contains(&b'Z') {
+            // Reserve one valid form before launching any child.
+            let body = client_hidden::tests::fixture();
+            let mut packet = client_hidden::MAGIC.to_vec();
+            packet.extend((body.len() as u32).to_le_bytes());
+            packet.resize(client_hidden::TRAILER, 0);
+            packet.extend(body);
+            let mut seed = client_hidden::Pending::default();
+            assert!(seed.observe(&packet, &plan, &sources, true)?.queued);
+            assert_eq!(seed.publish(&sources)?, 1);
+            sources = client_hidden::Sources::read(dir.path(), &identity)?;
+            plan.forms = sources.fingerprints();
+        }
         plan.native = (8, 17);
         plan.chain = [(1, 2), (3, 4), (5, 6), (5, 7)];
         plan.proxies.native = (8, 18);
@@ -1655,6 +1682,8 @@ mod tests {
                         (86, 1, body)
                     }
                     b'P' => (86, 2, super::super::client_proxy::tests::fixture()),
+                    b'Z' | b'N' => (86, 3, vec![]),
+                    b'D' => (86, 1, vec![]),
                     b'-' => (91, 0, vec![]),
                     _ => unreachable!(),
                 };
@@ -1669,7 +1698,11 @@ mod tests {
                 ] {
                     data[i * 4..i * 4 + 4].copy_from_slice(&n.to_le_bytes());
                 }
-                let mut stop = decode(&data, exit as i32, &["boom_m17".into(), "boom_m18".into()])?;
+                let mut stop = decode(
+                    &data,
+                    exit as i32,
+                    &["boom_m17".into(), "boom_m18".into(), "boom_m19".into()],
+                )?;
                 let chain: &[(usize, usize)] = match request {
                     b'H' | b'1'..=b'9' => &plan.chain,
                     b'P' | b'X' => &plan.proxies.chain,
@@ -1686,6 +1719,10 @@ mod tests {
                 let mut bytes = client_hidden::MAGIC.to_vec();
                 bytes.extend((body.len() as u32).to_le_bytes());
                 bytes.resize(client_hidden::TRAILER, 0);
+                if request == b'Z' || (request == b'D' && !plan.forms.is_empty()) {
+                    bytes[8] = 1;
+                    bytes[12] = 1;
+                }
                 bytes.extend(body);
                 Ok((stop, bytes))
             },
@@ -1693,9 +1730,36 @@ mod tests {
         assert_eq!(routes, format!("LS{}", "T".repeat(requests.len())));
         assert_eq!(checks.len(), 3);
         let added = pending.publish(&sources)?;
-        let next = client_hidden::Sources::read(dir.path(), &identity)?.fingerprints();
+        let mut next = client_hidden::Sources::read(dir.path(), &identity)?.fingerprints();
+        let next = next.split_off(plan.forms.len());
         assert_eq!(added, next.len());
         Ok((checks, replays, next))
+    }
+
+    #[test]
+    fn timer_observes_alternate_forms_after_an_unrelated_native_stop() -> Result<()> {
+        let (initial, extra, next) = replay_case(true, b"ZZ1Z12ZZZ")?;
+        assert_eq!(initial[2]["stop"]["missing"], "boom_m19");
+        assert_eq!(initial[2]["hidden_forms"]["queued"], false);
+        assert_eq!((extra.len(), next.len()), (8, 2));
+        assert_eq!(extra[1]["hidden_forms"]["requested"], json!(next[0]));
+        assert_eq!(extra[3]["hidden_forms"]["queued"], false);
+        assert_eq!(extra[4]["hidden_forms"]["requested"], json!(next[1]));
+        assert_ne!(next[0], next[1]);
+        let (_, extra, next) = replay_case(true, b"ZZZZ")?;
+        assert_eq!((extra.len(), next.len()), (TIMER_REPEATS, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn timer_still_stops_at_failed_definitions_and_inactive_paths() -> Result<()> {
+        assert!(replay_case(false, b"Z")?.1.is_empty());
+        assert!(replay_case(true, b"N")?.1.is_empty());
+        for sequence in [b"ZD", b"Z-", b"ZN", b"ZP"] {
+            assert_eq!(replay_case(true, sequence)?.1.len(), 1);
+        }
+        assert!(replay_case(true, b"ZX").is_err());
+        Ok(())
     }
 
     #[test]
