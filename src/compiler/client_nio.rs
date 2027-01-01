@@ -1,5 +1,5 @@
-//! Compile the pinned java.base Windows file-attribute natives. Some of the
-//! result fields are only referenced by initIDs, outside the bytecode graph.
+//! Compile the pinned java.base Windows NIO natives. Some of the result
+//! fields are only referenced by initIDs, outside the bytecode graph.
 use super::{
     batch_metadata, batch_unsafe_fields as fields,
     client_jimage::append,
@@ -24,6 +24,8 @@ pub(super) const QUERY: (&str, &str) = (
     "boom_provider_windows_nio_file_attributes_pool",
     "boom_provider_windows_nio_file_attributes_service",
 );
+// Both operations use the same leased native buffers and exception roots.
+pub(super) const CREATE: (&str, &str) = (QUERY.0, "boom_windows_nio_create_directory");
 const STRING: &str = "Ljava/lang/String;";
 // WindowsNativeDispatcher.initIDs registration order in the locked JDK.
 // The actual field IDs, offsets and type IDs must come from this compilation.
@@ -98,6 +100,8 @@ const SPAN_KERNEL: &str =
     include_str!("../../native/providers/native_memory_borrowed_span.asm.inc");
 const QUERY_KERNEL: &str =
     include_str!("../../native/providers/windows_nio_file_attributes.asm.inc");
+const CREATE_KERNEL: &str =
+    include_str!("../../native/providers/windows_nio_create_directory.asm.inc");
 const ERROR_KERNEL: &str = include_str!("../../native/providers/windows_nio_throw_error.asm.inc");
 
 pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> Result<String> {
@@ -213,6 +217,7 @@ pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> 
         writeln!(body, "PUBLIC boom_windows_nio_attributes_{name}")?;
     }
     append(&mut body, QUERY_KERNEL);
+    append(&mut body, CREATE_KERNEL);
     Ok(body)
 }
 
@@ -233,6 +238,7 @@ pub(super) fn verify(
         ensure!(defs.contains(name), "Missing Windows file service {name}");
     }
     for name in [
+        "CreateDirectoryW".to_owned(),
         "GetFileAttributesExW".to_owned(),
         "GetLastError".to_owned(),
         "boom_java_unsafe_field_pages".to_owned(),

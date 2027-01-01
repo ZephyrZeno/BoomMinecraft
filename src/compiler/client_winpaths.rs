@@ -21,6 +21,7 @@ pub(super) const QUERIES: (&str, &str) = (
 pub(super) const TRACE: (&str, &str) = ("boom_normal_throwable_pool", "boom_normal_throwable_fill");
 pub(super) const IMPORTS: &[&str] = &[
     "CloseHandle",
+    "CreateDirectoryW",
     "CreateFileW",
     "DeviceIoControl",
     "FindClose",

@@ -698,7 +698,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 257);
+        assert_eq!(specs.len(), 258);
         for (owner, name, desc, access, op) in super::super::client_management::SPECS {
             assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
                 && s.owner == owner
@@ -826,6 +826,7 @@ mod tests {
             (super::super::client_jimage::LIBRARIES, "unload", 2),
             (super::super::client_nio::OWNER, "initIDs", 0),
             (super::super::client_nio::OWNER, "GetFileAttributesEx0", 0),
+            (super::super::client_nio::OWNER, "CreateDirectory0", 0),
             (super::super::client_files::RAF, "getFilePointer", 3),
             (super::super::client_files::RAF, "setLength0", 8),
             (super::super::client_files::INPUT, "readBytes", 2),

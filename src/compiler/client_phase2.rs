@@ -52,7 +52,7 @@ const LONG_CAS: (&str, &str) = (
     "boom_provider_atomic_long_cas_pool",
     "boom_provider_atomic_long_cas_service",
 );
-const SPECS: [(&str, &str, &str, u16, u32); 37] = [
+const SPECS: [(&str, &str, &str, u16, u32); 38] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
     (ATOMIC_LONG, "VMSupportsCS8", "()Z", 0x10a, 0),
     (
@@ -234,6 +234,7 @@ const SPECS: [(&str, &str, &str, u16, u32); 37] = [
     ),
     (nio::OWNER, "initIDs", "()V", 0x10a, 0),
     (nio::OWNER, "GetFileAttributesEx0", "(JJ)V", 0x10a, 0),
+    (nio::OWNER, "CreateDirectory0", "(JJ)V", 0x10a, 0),
 ];
 const PATH: Field = Field {
     owner: FILE,
@@ -447,6 +448,7 @@ pub(super) fn build(
             _ if m.class_id == output => output::SERVICE,
             "initIDs" if m.class_id == dispatcher => nio::IDS,
             "GetFileAttributesEx0" => nio::QUERY,
+            "CreateDirectory0" if m.class_id == dispatcher => nio::CREATE,
             "initIDs" => (FILE_POOL, FILE_INIT),
             "setBootLoaderUnnamedModule0" => ("boom_java_class_pool", PUBLISH),
             "registerNatives" | "retrieveDirectives" => loader::ASSERTIONS,
@@ -508,6 +510,7 @@ pub(super) fn verify(
         LONG_CAS,
         nio::IDS,
         nio::QUERY,
+        nio::CREATE,
         files::IDS,
         files::RANDOM,
         files::READER,

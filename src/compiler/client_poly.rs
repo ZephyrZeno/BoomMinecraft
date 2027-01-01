@@ -113,6 +113,15 @@ impl Mode {
             _ => return None,
         })
     }
+    fn allowed(self, source: &str) -> bool {
+        // Named species are not LambdaForm entries. Only the six checked
+        // copy methods use invokeBasic to call their transform helper.
+        if source == super::client_species::SOURCE {
+            return self == Self::Basic;
+        }
+        matches!(self, Self::Exact | Self::Invoke)
+            || matches!(source, "jdk:java.base" | client_hidden::SOURCE)
+    }
     fn contract(self) -> (u8, u16, u32) {
         match self {
             Self::Exact | Self::Invoke => (182, 0x191, ENTRY),
@@ -375,11 +384,20 @@ impl Requests {
             };
             // Package-private VM intrinsics are only valid in the JDK and
             // its own generated forms. Never widen access for other callers.
-            if !matches!(mode, Mode::Exact | Mode::Invoke)
-                && !(class.origin.source_id == "jdk:java.base"
-                    || class.origin.source_id == client_hidden::SOURCE)
-            {
+            if !mode.allowed(&class.origin.source_id) {
                 continue;
+            }
+            if class.origin.source_id == super::client_species::SOURCE {
+                let owner = super::client_species::parent(c, &class.origin)?;
+                ensure!(
+                    c.nodes[class.class_id].superclass == Some(owner)
+                        && class
+                            .methods
+                            .iter()
+                            .skip(3)
+                            .any(|m| m.id == b.caller_method),
+                    "Different bound species transform caller"
+                );
             }
             let (opcode, access, _) = mode.contract();
             let declaration = member(c, HANDLE, &name, ERASED, access)?.1;
@@ -787,6 +805,57 @@ impl Manifest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_species_transforms_require_an_exact_basic_entry() -> Result<()> {
+        use crate::compiler::{client_species as species, symbolic::decode_stream};
+        for mode in [
+            Mode::Basic,
+            Mode::Virtual,
+            Mode::Special,
+            Mode::Static,
+            Mode::Interface,
+            Mode::Invoke,
+            Mode::Exact,
+        ] {
+            assert_eq!(mode.allowed(species::SOURCE), mode == Mode::Basic);
+            assert!(mode.allowed("jdk:java.base"));
+            assert_eq!(
+                mode.allowed("client-game"),
+                matches!(mode, Mode::Exact | Mode::Invoke)
+            );
+        }
+        let f = species::tests::fixture();
+        let (_, _, c) = species::parse(&f)?;
+        for (m, tail) in
+            c.methods[3..]
+                .iter()
+                .zip([Some(0), Some(1), Some(2), Some(3), Some(4), None])
+        {
+            let code = decode_stream(&m.code.as_ref().unwrap().bytes)?;
+            let op = &code[code.len() - 3];
+            let (owner, name, descriptor) = c.method_reference(op.constant().unwrap())?;
+            assert_eq!(owner, HANDLE);
+            let mode = Mode::parse(&name).unwrap();
+            assert_eq!(mode, Mode::Basic);
+            assert_eq!(mode.contract().0, op.opcode);
+            let site = Site {
+                caller: 0,
+                callers: BTreeSet::new(),
+                source: String::new(),
+                constant: 0,
+                declaration: 0,
+                mode,
+                descriptor,
+                types: vec![],
+            };
+            let mut expected = vec![0, 0, 0, 0, 0, 1];
+            expected.extend(tail);
+            assert_eq!(site.key()?, expected);
+        }
+        assert!(!holder(&c.name));
+        Ok(())
+    }
 
     #[test]
     fn erased_carriers_preserve_slot_order_and_return_type() -> Result<()> {
