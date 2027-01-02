@@ -266,6 +266,10 @@ fn source(
                 .join(","),
         )
         .replace("@COPIES@", &copies)
+        .replace(
+            "@CALL_DEPTH@",
+            &super::numeric::CLIENT_CALL_DEPTH.to_string(),
+        )
         .replace("@HEAP@", &(heap_mib * 1048576).to_string())
         .replace("@PHASE1@", &inputs.phases[0].to_string())
         .replace("@PHASE2@", &inputs.phases[1].to_string())

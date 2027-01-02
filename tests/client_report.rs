@@ -80,3 +80,91 @@ END
         Ok(())
     })
 }
+
+#[test]
+fn terminal_exit_drains_more_frames_than_fit_in_the_receipt() -> Result<()> {
+    let entry = include_str!("../native/kernels/client_entry.asm.inc").replace("\r\n", "\n");
+    let begin = entry
+        .find(" mov DWORD PTR [rsp+32],@CALL_DEPTH@")
+        .context("drain limit")?;
+    let block = entry[begin..].replace("@CALL_DEPTH@", "1024");
+    let (drain, _) = block.split_once("trace_error:").context("drain end")?;
+    let runtime = include_str!("../native/runtime/frames.asm")
+        .trim_end()
+        .strip_suffix("END")
+        .context("frame runtime")?;
+    // Use the actual TLS chain. Exactly the limit must release its outer
+    // lease. One more node must stop the bounded loop with the lease live.
+    for (count, remaining) in [(1024, 0), (1025, 1)] {
+        let expected_head = if remaining == 0 {
+            "xor r10d,r10d"
+        } else {
+            "lea r10,nodes"
+        };
+        let source = format!(
+            r#"
+{runtime}
+.data
+ALIGN 8
+boom_trace_pool DWORD 05452504Ch,3,0,-1,1,0
+ QWORD OFFSET method_row,0,0
+method_row DWORD 1,0
+ QWORD OFFSET method_row
+ DWORD 1,1
+ QWORD 0
+ctx QWORD 4 DUP(0)
+trace_ctx QWORD 4 DUP(0)
+.data?
+nodes BYTE {count} * 48 DUP(?)
+.code
+EXTERN ExitProcess:PROC
+PUBLIC test_drain
+test_drain PROC FRAME
+ sub rsp,56
+ .allocstack 56
+ .endprolog
+ lea rsi,nodes
+fill_trace:
+ inc DWORD PTR [ctx+12]
+ lea rcx,boom_trace_pool
+ mov rdx,rsi
+ lea r8,method_row
+ lea r9,ctx
+ call boom_trace_enter
+ test eax,eax
+ jnz failed
+ add rsi,48
+ cmp DWORD PTR [ctx+12],{count}
+ jb fill_trace
+{drain}
+trace_error:
+ mov eax,1
+ jmp check_result
+trace_empty:
+ xor eax,eax
+check_result:
+ cmp eax,{remaining}
+ jne failed
+ cmp QWORD PTR [boom_trace_pool+32],{remaining}
+ jne failed
+ cmp DWORD PTR [nodes+48],0
+ jne failed
+ lea rcx,boom_trace_pool
+ lea rdx,trace_ctx
+ call boom_trace_head
+ {expected_head}
+ cmp rax,r10
+ jne failed
+ xor ecx,ecx
+ call ExitProcess
+failed:
+ mov ecx,1
+ call ExitProcess
+test_drain ENDP
+END
+"#
+        );
+        client_x64::run("test_drain", &source)?;
+    }
+    Ok(())
+}

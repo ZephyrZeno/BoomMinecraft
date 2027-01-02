@@ -294,6 +294,7 @@ impl Plan {
             ("NATIVE", self.native.1),
             ("BYTES_ID", array),
             ("LOADERS", LOADERS.len()),
+            ("CALL_DEPTH", super::numeric::CLIENT_CALL_DEPTH),
         ] {
             out = out.replace(&format!("@PF_{tag}@"), &value.to_string());
         }

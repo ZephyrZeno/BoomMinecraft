@@ -43,6 +43,7 @@ fn proxy_definition_requires_live_identity_and_defers_initialization() -> Result
         ("PF_NATIVE", 40),
         ("PF_MODULE_NAME", 8),
         ("PF_COUNT", 1),
+        ("PF_CALL_DEPTH", 1024),
         ("PF_LOADERS", 3),
         ("PF_BYTES_ID", 4),
     ] {

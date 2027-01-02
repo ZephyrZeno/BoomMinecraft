@@ -477,7 +477,7 @@ IF @HF_COUNT@ GT 0
 hf_claim:
  cmp DWORD PTR [rbx+12],128
  jb hf_depth_ready
- cmp DWORD PTR [rbx+12],256
+ cmp DWORD PTR [rbx+12],@HF_CALL_DEPTH@
  jae hf_limit
  call boom_java_check_deep_stack
  jc hf_limit

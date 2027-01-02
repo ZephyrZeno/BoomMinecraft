@@ -3855,12 +3855,15 @@ pub(super) fn prepare_symbolic_method(
         frames,
     })
 }
+// Limit corrupted or recursive chains independently of the native stack budget.
+pub(super) const CLIENT_CALL_DEPTH: usize = 1024;
+
 // The common case is one depth comparison. Past that point check both
 // the logical frame bound and the remaining stack on the calling thread.
 // The assembly helper preserves Java arguments and returns denial in CF.
 pub(super) fn client_depth_check(limit: &str) -> String {
     format!(
-        "    cmp DWORD PTR [rcx+12], 128\n    jb {limit}_ready\n    cmp DWORD PTR [rcx+12], 256\n    jae {limit}\n    call boom_java_check_deep_stack\n    jc {limit}\n{limit}_ready:"
+        "    cmp DWORD PTR [rcx+12], 128\n    jb {limit}_ready\n    cmp DWORD PTR [rcx+12], {CLIENT_CALL_DEPTH}\n    jae {limit}\n    call boom_java_check_deep_stack\n    jc {limit}\n{limit}_ready:"
     )
 }
 
@@ -6768,7 +6771,7 @@ mod tests {
         };
         let emit = |links: &Links| emit_prepared_function(&class, 0, 19, Some(links), &prepared);
         let (body, _) = emit(&Links(true, true))?;
-        assert!(body.contains("cmp DWORD PTR [rcx+12], 128\n    jb boom_m19_body_stack_limit_ready\n    cmp DWORD PTR [rcx+12], 256\n    jae boom_m19_body_stack_limit\n    call boom_java_check_deep_stack\n    jc boom_m19_body_stack_limit\nboom_m19_body_stack_limit_ready:\n    inc DWORD PTR [rcx+12]"));
+        assert!(body.contains("cmp DWORD PTR [rcx+12], 128\n    jb boom_m19_body_stack_limit_ready\n    cmp DWORD PTR [rcx+12], 1024\n    jae boom_m19_body_stack_limit\n    call boom_java_check_deep_stack\n    jc boom_m19_body_stack_limit\nboom_m19_body_stack_limit_ready:\n    inc DWORD PTR [rcx+12]"));
         assert!(
             body.find("inc DWORD PTR [rcx+12]").unwrap()
                 < body.find("call boom_trace_enter").unwrap()

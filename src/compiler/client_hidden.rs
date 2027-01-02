@@ -1019,6 +1019,7 @@ impl Plan {
         for (tag, v) in [
             ("COUNT", self.forms.len() - self.proxies.entries.len()),
             ("HOST", self.host),
+            ("CALL_DEPTH", super::numeric::CLIENT_CALL_DEPTH),
             ("SPECIES_HOST", self.species.host),
             ("CLASS_NAME", self.class_name),
             ("SUFFIX_LENGTH", injected::SUFFIX.len()),

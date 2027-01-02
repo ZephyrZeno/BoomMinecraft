@@ -352,7 +352,7 @@ pf_claim:
  jnz pf_stop_here
  cmp DWORD PTR [rbx+12],128
  jb pf_depth_ready
- cmp DWORD PTR [rbx+12],256
+ cmp DWORD PTR [rbx+12],@PF_CALL_DEPTH@
  jae pf_limit
  call boom_java_check_deep_stack
  jc pf_limit

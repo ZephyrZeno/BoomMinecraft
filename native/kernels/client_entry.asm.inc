@@ -326,7 +326,8 @@ done:
  ; A terminal tail jump bypasses ordinary Java epilogues. After copying
  ; the diagnostic stack, release each owner frame through the TLS API.
  ; Signal unbinding refuses a live trace, even after the worker has left.
- mov DWORD PTR [rsp+32],128
+ ; The receipt records at most 128 frames. Drain the full Java chain.
+ mov DWORD PTR [rsp+32],@CALL_DEPTH@
 drain_trace:
  lea rcx,boom_trace_pool
  lea rdx,trace_ctx
