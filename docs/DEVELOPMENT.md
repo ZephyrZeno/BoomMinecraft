@@ -898,6 +898,14 @@ JDK 先通过引导类加载器查找参数组合对应的类，找不到才生�
 
 无账号 `Main` 仍停在必填参数检查。4 次隔离诊断、10 次调用跟踪和 6 次原映像复跑均在读取缓冲池时进入 `FileChannelImpl`，随后缺少 `sun.nio.ch.IOUtil.initIDs()V`。加载汇编运行时后仍有 2,195 个未解析符号。592 项单元测试和 18 项 Windows x64 集成测试通过。
 
+### Windows 文件通道与缓冲池
+
+BoomAOT 从锁定的 JDK 解析 `IOUtil` 和 `FileDispatcherImpl` 的 7 个原生方法及其类、签名和访问标志。汇编实现复用 `java.io.FileDescriptor` 的注册表，检查字段布局后发布表地址。`fdVal` 和 `setfdVal` 只读写 32 位描述符。向量读写限制遵循 [OpenJDK 21 的 Windows IOUtil 实现](https://github.com/openjdk/jdk21u/blob/master/src/java.base/windows/native/libnio/ch/IOUtil.c)。文件映射粒度直接读取 [Windows SYSTEM_INFO](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-system_info)，传输上限遵循 [FileDispatcherImpl](https://github.com/openjdk/jdk21u/blob/master/src/java.base/windows/native/libnio/ch/FileDispatcherImpl.c)。
+
+打包版的日志、类型分支和原版计时器三个独立初始化检查均完成。跟踪确认 `FileChannelImpl`、缓冲池列表和平台管理对象都已初始化。4 次独立的描述符测试分别从 `IOUtil` 或 `FileChannelImpl` 进入，用原版构造方法和 `valid()` 核对了 16 次读写，句柄和追加标志保持不变。6 次只观察计时器的检查均读到 65,536 字节的分配粒度。
+
+593 项单元测试和 19 项 Windows x64 集成测试通过。原版客户端仍覆盖 68,224 / 71,190 个带字节码的方法，加载汇编运行时后剩余 2,188 个未解析符号。独立进程中的计时器初始化成功，无账号 `Main` 仍停在缺少 `accessToken` 的检查处。未进入主菜单或世界。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

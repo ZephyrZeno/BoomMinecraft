@@ -286,7 +286,8 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
                 | zip::INFLATER
                 | zip::CRC
                 | zip::ADLER => 0x21,
-                files::FD | perf::OWNER => 0x31,
+                files::FD | files::IO_UTIL | perf::OWNER => 0x31,
+                files::FILE_DISPATCHER => 0x20,
                 image::BUFFER | nio::OWNER | management::OWNER | os::OWNER | beans::OWNER => 0x20,
                 MODULE | image::LIBRARIES | "jdk/internal/misc/Unsafe" | "java/lang/System" => 0x31,
                 BOOT | loader::PHANTOM | paths::THROWABLE | ATOMIC_LONG => 0x21,
@@ -430,6 +431,8 @@ pub(super) fn build(
     let input = java(session.catalog(), files::INPUT)?;
     let output = java(session.catalog(), output::OWNER)?;
     let fd = java(session.catalog(), files::FD)?;
+    let io_util = java(session.catalog(), files::IO_UTIL)?;
+    let file_dispatcher = java(session.catalog(), files::FILE_DISPATCHER)?;
     // DirectByteBuffer initializes Bits, whose counters use AtomicLong.
     // Let AtomicLong.<clinit> publish the result of the actual CPU check.
     writeln!(
@@ -455,6 +458,7 @@ pub(super) fn build(
             "initIDs" if m.class_id == raf => files::IDS,
             _ if m.class_id == raf => files::RANDOM,
             _ if m.class_id == input || m.class_id == fd => files::READER,
+            _ if m.class_id == io_util || m.class_id == file_dispatcher => files::CHANNELS,
             _ if m.class_id == output => output::SERVICE,
             "initIDs" if m.class_id == dispatcher => nio::IDS,
             "GetFileAttributesEx0" => nio::QUERY,
@@ -524,6 +528,7 @@ pub(super) fn verify(
         files::IDS,
         files::RANDOM,
         files::READER,
+        files::CHANNELS,
         output::SERVICE,
         perf::SERVICE,
         zip::IDS,

@@ -1238,6 +1238,7 @@ mod tests {
             "GetActiveProcessorCount",
             "GetActiveProcessorGroupCount",
             "GetSystemTimes",
+            "GetSystemInfo",
             "GetEnvironmentStringsW",
             "FreeEnvironmentStringsW",
             "GetEnvironmentStringsA",

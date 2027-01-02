@@ -16,12 +16,15 @@ use std::{
 pub(super) const RAF: &str = "java/io/RandomAccessFile";
 pub(super) const INPUT: &str = "java/io/FileInputStream";
 pub(super) const FD: &str = "java/io/FileDescriptor";
+pub(super) const IO_UTIL: &str = "sun/nio/ch/IOUtil";
+pub(super) const FILE_DISPATCHER: &str = "sun/nio/ch/FileDispatcherImpl";
 pub(super) const NOT_FOUND: &str = "java/io/FileNotFoundException";
 pub(super) const NULL: &str = "java/lang/NullPointerException";
 pub(super) const BOUNDS: &str = "java/lang/IndexOutOfBoundsException";
 pub(super) const IMPORTS: &[&str] = &[
     "GetFileType",
     "GetStdHandle",
+    "GetSystemInfo",
     "ReadFile",
     "SetFilePointerEx",
     "WriteFile",
@@ -39,7 +42,8 @@ pub(super) const READER: (&str, &str) = (
     "boom_provider_file_input_pool",
     "boom_provider_file_input_service",
 );
-pub(super) const SPECS: [(&str, &str, &str, u16, u32); 18] = [
+pub(super) const CHANNELS: (&str, &str) = ("boom_file_channel_pool", "boom_file_channel_service");
+pub(super) const SPECS: [(&str, &str, &str, u16, u32); 25] = [
     (RAF, "initIDs", "()V", 0x10a, 0),
     (RAF, "open0", "(Ljava/lang/String;I)V", 0x102, 0),
     (RAF, "read0", "()I", 0x102, 1),
@@ -58,6 +62,19 @@ pub(super) const SPECS: [(&str, &str, &str, u16, u32); 18] = [
     (INPUT, "skip0", "(J)J", 0x102, 5),
     (INPUT, "available0", "()I", 0x102, 6),
     (FD, "close0", "()V", 0x102, 7),
+    (IO_UTIL, "initIDs", "()V", 0x108, 0),
+    (IO_UTIL, "iovMax", "()I", 0x108, 1),
+    (IO_UTIL, "writevMax", "()J", 0x108, 2),
+    (FILE_DISPATCHER, "allocationGranularity0", "()J", 0x108, 3),
+    (FILE_DISPATCHER, "maxDirectTransferSize0", "()I", 0x108, 4),
+    (IO_UTIL, "fdVal", "(Ljava/io/FileDescriptor;)I", 0x109, 5),
+    (
+        IO_UTIL,
+        "setfdVal",
+        "(Ljava/io/FileDescriptor;I)V",
+        0x108,
+        6,
+    ),
 ];
 pub(super) const DESCRIPTOR: Field = Field {
     owner: RAF,
@@ -261,6 +278,12 @@ pub(super) fn emit(
         writeln!(out, "PUBLIC boom_file_input_{name}")?;
     }
     append(&mut out, &input.replace("FIR_FD_LAYOUT", &layout));
+    // The channel provider shares java.io registration, the source layout
+    // and the Java exception constructors emitted immediately above.
+    let channels = include_str!("../../native/providers/windows_file_channels.asm.inc")
+        .replace("FCH_FD_CLASS", &format!("boom_class{}", java(c, FD)?))
+        .replace("FIR_FD_LAYOUT", &layout);
+    append(&mut out, &channels);
     append(
         &mut out,
         &context_kernel(
@@ -320,6 +343,12 @@ pub(super) fn verify(
     ]) {
         ensure!(refs.contains(name), "Missing file service import {name}");
     }
+    for owner in [FD, IO_UTIL, FILE_DISPATCHER] {
+        ensure!(
+            refs.contains(&format!("boom_class{}", owners[owner])),
+            "Missing channel class initialization for {owner}"
+        );
+    }
     for owner in [RAF, FD, INPUT, NOT_FOUND, NULL, BOUNDS] {
         ensure!(
             refs.contains(&format!("boom_layout{}", owners[owner])),
@@ -352,6 +381,35 @@ mod tests {
         assert_eq!(ops(FD), [7]);
         assert_eq!(SPECS.iter().filter(|r| r.3 == 0x10a).count(), 1);
     }
+    #[test]
+    fn channel_operations_match_the_static_windows_declarations() {
+        let actual = SPECS
+            .into_iter()
+            .filter(|s| matches!(s.0, IO_UTIL | FILE_DISPATCHER))
+            .map(|(owner, name, desc, flags, op)| (op, (owner, name, desc, flags)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(actual.len(), 7);
+        assert_eq!(actual[&0], (IO_UTIL, "initIDs", "()V", 0x108));
+        assert_eq!(actual[&1], (IO_UTIL, "iovMax", "()I", 0x108));
+        assert_eq!(actual[&2], (IO_UTIL, "writevMax", "()J", 0x108));
+        assert_eq!(
+            actual[&3],
+            (FILE_DISPATCHER, "allocationGranularity0", "()J", 0x108)
+        );
+        assert_eq!(
+            actual[&4],
+            (FILE_DISPATCHER, "maxDirectTransferSize0", "()I", 0x108)
+        );
+        assert_eq!(
+            actual[&5],
+            (IO_UTIL, "fdVal", "(Ljava/io/FileDescriptor;)I", 0x109)
+        );
+        assert_eq!(
+            actual[&6],
+            (IO_UTIL, "setfdVal", "(Ljava/io/FileDescriptor;I)V", 0x108)
+        );
+    }
+
     #[test]
     fn file_context_checks_preserve_pending_exceptions() -> Result<()> {
         for (src, n) in [

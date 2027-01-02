@@ -712,7 +712,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 272);
+        assert_eq!(specs.len(), 279);
         use super::super::client_heap_management as beans;
         assert_eq!(
             client_process::CALLBACKS[beans::CALLBACKS],
@@ -873,6 +873,13 @@ mod tests {
             (super::super::client_files::RAF, "setLength0", 8),
             (super::super::client_files::INPUT, "readBytes", 2),
             (super::super::client_files::FD, "close0", 7),
+            (super::super::client_files::IO_UTIL, "initIDs", 0),
+            (super::super::client_files::IO_UTIL, "fdVal", 5),
+            (
+                super::super::client_files::FILE_DISPATCHER,
+                "allocationGranularity0",
+                3,
+            ),
             (super::super::client_output::OWNER, "write", 0),
             (super::super::client_output::OWNER, "writeBytes", 1),
             (super::super::client_output::OWNER, "open0", 2),
