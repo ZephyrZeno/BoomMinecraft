@@ -48,6 +48,11 @@ pub(super) const ENV_IMPORTS: [&str; 4] = [
     "GetEnvironmentStringsA",
     "FreeEnvironmentStringsA",
 ];
+pub(super) const SEED_OWNER: &str = "sun/security/provider/NativeSeedGenerator";
+pub(super) const SEED_IMPORT: &str = "BCryptGenRandom";
+pub(super) const SEED_SPEC: Spec = (SEED_OWNER, "nativeGenerateSeed", "([B)Z", 0x10a, 0);
+const SEED_POOL: &str = "boom_windows_seed_pool";
+const SEED_SERVICE: &str = "boom_windows_seed_generate";
 const TIME_ZONE: &str = "java/util/TimeZone";
 const ZONE_POOL: &str = "boom_windows_timezone_pool";
 const ZONE_SERVICE: &str = "boom_provider_windows_timezone_service";
@@ -84,7 +89,8 @@ const ACCESS_DOMAIN: Spec = (
     0x10a,
     0,
 );
-const TRACED: [Spec; 9] = [
+const TRACED: [Spec; 10] = [
+    SEED_SPEC,
     elements::SPEC,
     client_domains::NATIVE,
     ENV_NATIVE,
@@ -161,6 +167,7 @@ fn owner_access(owner: &str) -> Result<u16> {
         ENVIRONMENT | walk::FACTORY | inet::IMPL4 | inet::IMPL6 => Ok(0x30),
         walk::WALKER => Ok(0x420),
         TIME_ZONE => Ok(0x421),
+        SEED_OWNER => Ok(0x20),
         THREAD | OBJECT | ERROR_MODE | inet_address::OWNER => Ok(0x21),
         _ => anyhow::bail!("Unknown process native owner"),
     }
@@ -1002,6 +1009,8 @@ fn kernels(body: &mut String) {
         include_str!("../../native/providers/normal_thread_priority.asm.inc"),
         include_str!("../../native/providers/object_notification.asm.inc"),
         include_str!("../../native/providers/normal_access.asm.inc"),
+        include_str!("../../native/kernels/client_windows_seed.asm.inc"),
+        include_str!("../../native/providers/windows_seed.asm.inc"),
     ] {
         for line in kernel.lines() {
             if !line.starts_with("EXTERN boom_") {
@@ -1096,6 +1105,7 @@ pub(super) fn build(
         let (pool, service) = match (owner, name) {
             (ENVIRONMENT, "environmentBlock") => (ENV_POOL, ENV_SERVICE),
             (TIME_ZONE, _) => (ZONE_POOL, ZONE_SERVICE),
+            (SEED_OWNER, _) => (SEED_POOL, SEED_SERVICE),
             (walk::FACTORY, _) => walk::CHECK_SERVICE,
             (walk::WALKER, _) => walk::SERVICE,
             (SIGNAL, "findSignal0") => (
@@ -1190,6 +1200,8 @@ pub(super) fn verify(
         client_domains::SERVICE,
         ENV_POOL,
         ENV_SERVICE,
+        SEED_POOL,
+        SEED_SERVICE,
         ZONE_POOL,
         ZONE_SERVICE,
         "boom_windows_timezone_owned_handles",
@@ -1216,6 +1228,12 @@ pub(super) fn verify(
     inet::verify(defs, refs)?;
     resolver::verify(defs, refs)?;
     elements::verify(defs, refs)?;
+    ensure!(
+        refs.contains(SEED_IMPORT)
+            && refs.contains("boom_heap_ptr")
+            && refs.contains("boom_heap_contains"),
+        "Missing Windows seed or heap dependency"
+    );
     for api in ENV_IMPORTS {
         ensure!(
             refs.contains(api),
@@ -1298,6 +1316,44 @@ mod tests {
         assert_eq!(view_flags(64, true), 5);
         assert_eq!(view_flags(8 | 64, true), 7);
     }
+    #[test]
+    fn seed_service_uses_the_live_heap_and_the_original_native_frame() -> Result<()> {
+        assert_eq!(owner_access(SEED_OWNER)?, 0x20);
+        assert_eq!(
+            SEED_SPEC,
+            (
+                "sun/security/provider/NativeSeedGenerator",
+                "nativeGenerateSeed",
+                "([B)Z",
+                0x10a,
+                0
+            )
+        );
+        let mut source = String::new();
+        kernels(&mut source);
+        source.push_str(&super::super::batch_frames::native_adapter(
+            123,
+            456,
+            SEED_POOL,
+            SEED_SERVICE,
+            SEED_SPEC.4,
+        ));
+        let (module, _, _) = Symbols::new()?.module(&source);
+        for line in [
+            "EXTERN BCryptGenRandom:PROC",
+            "EXTERN boom_heap_contains:PROC",
+            "EXTERN boom_heap_ptr:BYTE",
+            "EXTERN boom_trace_method123:BYTE",
+            "boom_windows_seed_pool DWORD 047455357h,1,64,0",
+            " lea r8,boom_windows_seed_pool",
+            " jmp boom_windows_seed_generate",
+            " call BCryptGenRandom",
+        ] {
+            assert_eq!(module.lines().filter(|l| *l == line).count(), 1, "{line}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn timezone_binds_string_layout_and_live_windows_queries() -> Result<()> {
         let body = timezone_data(73, 0, 10)?;

@@ -508,6 +508,14 @@ impl Services {
             }
             if folder == client_process::GROUP {
                 lookup.domains.verify(group, &link.lambda_hosts)?;
+                let seed = &headers[client_process::SEED_OWNER];
+                ensure!(
+                    seed.origin.java_class_major == 65
+                        && seed.access == 0x20
+                        && seed.superclass == "sun/security/provider/SeedGenerator"
+                        && seed.diagnostic.is_none(),
+                    "Unexpected Windows seed generator declaration"
+                );
                 client_process::verify(link, &defs, &refs, &lookup.callbacks)?;
             }
             if folder == client_streams::GROUP {
@@ -704,7 +712,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 279);
+        assert_eq!(specs.len(), 280);
         use super::super::client_heap_management as beans;
         assert_eq!(
             client_process::CALLBACKS[beans::CALLBACKS],
@@ -743,10 +751,10 @@ mod tests {
             service_source("com/sun/management/internal/Other"),
             "jdk:java.base"
         );
-        for (owner, name, desc, access, op) in super::super::client_inet::SPECS
-            .into_iter()
-            .chain([super::super::client_stack_elements::SPEC])
-        {
+        for (owner, name, desc, access, op) in super::super::client_inet::SPECS.into_iter().chain([
+            super::super::client_stack_elements::SPEC,
+            client_process::SEED_SPEC,
+        ]) {
             assert!(client_process::traced(owner, name));
             assert!(specs.iter().any(|s| s.group == client_process::GROUP
                 && s.owner == owner

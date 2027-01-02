@@ -135,6 +135,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "GetModuleHandleExW"
                 | "GetProcAddress"
                 | "__imp_CreateFileW"
+                | super::client_process::SEED_IMPORT
                 | "GetCurrentThreadId"
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
             || super::client_process::ENV_IMPORTS.contains(&name.as_str())
@@ -511,7 +512,7 @@ fn link(
         input_path(&mut rsp, path, digest)?;
     }
     input_path(&mut rsp, &runtime.lib, &runtime.lib_digest)?;
-    rsp.push_str("kernel32.lib\nadvapi32.lib\nws2_32.lib\nsynchronization.lib\n");
+    rsp.push_str("kernel32.lib\nadvapi32.lib\nws2_32.lib\nsynchronization.lib\nbcrypt.lib\n");
     fs::write(
         dir.join("objects.rsp"),
         "\u{feff}"
@@ -1274,6 +1275,7 @@ mod tests {
             "SetEndOfFile",
             "TryAcquireSRWLockExclusive",
             "GetCurrentThreadId",
+            "BCryptGenRandom",
             "boom_m55_body",
             "boom_batch_call_1_5_182",
             "boom_batch_missing_class_4_2_187",
@@ -1290,6 +1292,8 @@ mod tests {
             "boom_batch_call_1_2",
             "__imp_other",
             "__imp_CreateFileA",
+            "BCryptGenRandomA",
+            "BCryptOpenAlgorithmProvider",
             "CreateFileA",
             "CreateDirectoryA",
             "CreateDirectoryExW",

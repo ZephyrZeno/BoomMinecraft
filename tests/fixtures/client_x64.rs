@@ -36,6 +36,7 @@ pub fn check(
                 "init.obj",
                 "kernel32.lib",
                 "synchronization.lib",
+                "bcrypt.lib",
             ][..],
         ),
     ] {
