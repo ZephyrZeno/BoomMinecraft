@@ -286,8 +286,40 @@ sw_node PROC PRIVATE
  jnz sw_node_bad
  cmp QWORD PTR [rax+24],0
  jne sw_node_bad
+IFDEF SW_CLIENT_LAMBDA_ROWS
+ test DWORD PTR [rax+4],128
+ jnz sw_node_unsupported
+ test DWORD PTR [rax+4],4
+ jz sw_node_client_type
+ ; R11 is the checked physical TracePool ordinal. Only generated
+ ; metafactory methods selected in this same image can be hidden.
+ cmp DWORD PTR [r10+16],SW_CLIENT_LAMBDA_ROWS
+ jne sw_node_bad
+ test DWORD PTR [rax+4],0FFFFFFFAh
+ jnz sw_node_unsupported
+ lea r10,sw_client_lambda_bits
+ bt DWORD PTR [r10],r11d
+ jnc sw_node_unsupported
+ imul r11,24
+ lea r10,boom_client_frame_rows
+ add r10,r11
+ mov edx,DWORD PTR [rax]
+ cmp edx,DWORD PTR [r10]
+ jne sw_node_bad
+ mov edx,DWORD PTR [rax+20]
+ cmp edx,DWORD PTR [r10+4]
+ jne sw_node_bad
+ movzx edx,WORD PTR [r10+8]
+ cmp edx,DWORD PTR [rax+16]
+ jne sw_node_bad
+ movzx edx,WORD PTR [r10+10]
+ cmp edx,DWORD PTR [rax+4]
+ jne sw_node_bad
+sw_node_client_type:
+ELSE
  test DWORD PTR [rax+4],132
  jnz sw_node_unsupported
+ENDIF
  mov r10,QWORD PTR [rsi+32]
  mov r11d,DWORD PTR [rax+20]
  cmp r11d,DWORD PTR [r10+12]
@@ -361,8 +393,13 @@ sw_fill_loop:
  call sw_node
  test rax,rax
  jz sw_fill_end
+IFDEF SW_CLIENT_LAMBDA_ROWS
+ test DWORD PTR [rax+4],20
+ jnz sw_fill_hidden
+ELSE
  test DWORD PTR [rax+4],16
  jnz sw_fill_hidden
+ENDIF
 IFDEF SW_FRAME_INFO
  cmp QWORD PTR [r12+40],0
  jne sw_fill_caller

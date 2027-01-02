@@ -10,7 +10,8 @@ SW_BUFFER_START EQU 2
 SW_NATIVE_FIRST EQU 61
 SW_NATIVE_FETCH EQU 62
 SW_FRAME_INFO EQU 1
-SW_ROW_COUNT EQU 3
+SW_ROW_COUNT EQU 35
+SW_CLIENT_LAMBDA_ROWS EQU SW_ROW_COUNT
 SW_CLASS_COUNT EQU 2
 SW_METHOD_COUNT EQU 63
 SW_TEXT_WORDS EQU 5
@@ -41,7 +42,11 @@ boom_client_handle_roots DQ SW_METHOD_COUNT DUP(0)
 boom_client_handle_classes DD 8 DUP(0)
  DD 0,0,0,0,1,1,0,0
 boom_client_frame_text DD 1,066h,3,00290028h,056h
-boom_client_frame_rows DD 1,1,50,06010009h,0,2,12 DUP(0)
+sw_client_lambda_bits DD 0,3
+boom_client_frame_rows DD 1,1,50,06010009h,0,2,186 DUP(0)
+ DD 53,1,040003h,0,0,0
+ DD 54,1,050004h,0,0,0
+ DD 53,1,040003h,0,0,0
 copies DD 0
 fail_copy DD 0
 allocations DD 0
@@ -63,6 +68,19 @@ method_rows DD 1,0
  DQ walker_kind
  DD 0,0
  DQ 0
+ DQ 116 DUP(0)
+lambda_method DD 53,4
+ DQ thread_kind
+ DD 3,1
+ DQ 0
+lambda_ctor DD 54,5
+ DQ thread_kind
+ DD 4,1
+ DQ 0
+foreign_method DD 53,4
+ DQ thread_kind
+ DD 3,1
+ DQ 0
 trace_pool DD 05452504Ch,3,2,0,SW_ROW_COUNT,0
  DQ method_rows,0,0
 
@@ -82,9 +100,13 @@ node_for MACRO nextptr, row, pc
 ENDM
 ctx DQ 0,0,0,top_node
 top_node LABEL BYTE
- node_for first_node,method_rows+32,0
+ node_for lambda_node,method_rows+32,0
+lambda_node LABEL BYTE
+ node_for first_node,lambda_method,2
 first_node LABEL BYTE
- node_for second_node,method_rows,41
+ node_for ctor_node,method_rows,41
+ctor_node LABEL BYTE
+ node_for second_node,lambda_ctor,3
 second_node LABEL BYTE
  node_for 0,method_rows,42
 fetch_node LABEL BYTE
@@ -247,11 +269,50 @@ check_frame MACRO fm,mm,pc
  jne failed
 ENDM
 
+reject_lambda MACRO status,which
+ mov DWORD PTR [ctx],0
+ call walk
+ mov ecx,which
+ cmp DWORD PTR [ctx],status
+ jne failed
+ cmp copies,0
+ jne failed
+ cmp boom_stack_walk_active_count,0
+ jne failed
+ mov DWORD PTR [ctx],0
+ENDM
+
 PUBLIC test_frames
 test_frames PROC FRAME
  sub rsp,40
  .allocstack 40
  .endprolog
+ ; Same id, owner, length and flags at an unmarked physical row.
+ lea rax,foreign_method
+ mov QWORD PTR [lambda_node+16],rax
+ reject_lambda 20,5
+ lea rax,lambda_method
+ mov QWORD PTR [lambda_node+16],rax
+ mov DWORD PTR [lambda_method],52
+ reject_lambda 7,6
+ mov DWORD PTR [lambda_method],53
+ mov DWORD PTR [lambda_method+4],5
+ reject_lambda 7,7
+ mov DWORD PTR [lambda_method+4],132
+ reject_lambda 20,8
+ mov DWORD PTR [lambda_method+4],4
+ mov DWORD PTR [lambda_method+16],4
+ reject_lambda 7,9
+ mov DWORD PTR [lambda_method+16],3
+ mov DWORD PTR [lambda_method+20],0
+ reject_lambda 7,10
+ mov DWORD PTR [lambda_method+20],1
+ mov DWORD PTR [lambda_node+24],3
+ reject_lambda 7,11
+ mov DWORD PTR [lambda_node+24],2
+ mov DWORD PTR [trace_pool+16],36
+ reject_lambda 7,12
+ mov DWORD PTR [trace_pool+16],SW_ROW_COUNT
  ; A stale row and an out-of-range string must stop before publication.
  mov DWORD PTR [boom_client_frame_rows+4],0
  call walk

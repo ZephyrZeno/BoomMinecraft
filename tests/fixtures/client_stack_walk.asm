@@ -50,7 +50,17 @@ method_rows DD SW_NATIVE_FIRST,32
  DQ array_type
  DD 6,2
  DQ 0
+IFDEF SW_CLIENT_LAMBDA_ROWS
+ DD 91,4
+ DQ array_type
+ DD 6,2
+ DQ 0
+sw_client_lambda_bits DD 16
+boom_client_frame_rows DD 24 DUP(0),91,2,040006h,0,0,0
+trace_pool DD 05452504Ch,3,2,0,SW_CLIENT_LAMBDA_ROWS,0
+ELSE
 trace_pool DD 05452504Ch,3,2,0,4,0
+ENDIF
  DQ method_rows,0,0
 walk_pool DD 053574350h,1,1,128
  DQ heap,trace_pool,mirror_pool,registry,classes,finder_type,array_type,skip_ids
@@ -68,8 +78,13 @@ ENDM
 lane MACRO base,other
 base LABEL BYTE
  DQ 0,0,0,base+32
+IFDEF SW_CLIENT_LAMBDA_ROWS
+ walk_node base,base+416,method_rows
+ walk_node base,base+464,method_rows+64
+ELSE
  walk_node base,base+80,method_rows
  walk_node base,base+128,method_rows+64
+ENDIF
  walk_node base,0,method_rows+96
  walk_node base,0,method_rows+32
  ; Class[4] with header at 224 and payload at 248. Preserve slot 1.
@@ -80,6 +95,11 @@ base LABEL BYTE
  DQ receiver,6,0,0,0,1,2,base+248
  DQ receiver,6,0,1,2,base+248
  DQ 0,0,other
+IFDEF SW_CLIENT_LAMBDA_ROWS
+ ; One bridge before each visible caller, including across the fetch.
+ walk_node base,base+80,method_rows+128
+ walk_node base,base+128,method_rows+128
+ENDIF
 ENDM
 lane left_ctx,right_ctx
 lane right_ctx,left_ctx

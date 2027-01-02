@@ -178,7 +178,8 @@ pub(super) fn kernel(
             Ok(())
         },
     )?;
-    let mut text = plan.render()?;
+    let mut text = frames.walker_mask.clone();
+    text.push_str(&plan.render()?);
     text.push_str(&frames.kernel);
     Ok(text)
 }

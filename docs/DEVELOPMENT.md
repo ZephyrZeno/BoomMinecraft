@@ -978,6 +978,14 @@ JDK 的 `X500Name.asX500Principal` 通过反射调用包级构造方法 `X500Pri
 
 604 项单元测试、24 项 Windows x64 集成测试和五项隔离初始化检查通过。客户端 JAR 的方法覆盖为 68,224 / 71,190，仍有 2,178 个未解析符号。正式无账号启动仍停在 `Main` 的必填参数检查，尚未显示主菜单。
 
+### StackWalker 识别客户端 Lambda
+
+`bln` 的静态初始化通过 `LogUtils.getLogger` 查询调用者。旧版栈遍历遇到编译器生成的 Lambda 就返回状态 20。[编译器](../src/compiler/client_stack_frames.rs)现在按调用帧表的物理顺序记录已验证的 Lambda 方法。[汇编遍历器](../native/providers/stack_walk_class_only_v2.asm.inc)先核对方法、类、标志、代码长度及当前指令位置，再跳过这些帧。访问控制和异常栈继续使用原始帧表。
+
+本次构建核对了 510,088 个帧记录，位图占 63,764 字节，标记 88,180 个 Lambda 方法，其余 414 个生成方法未被标记。605 项单元测试、25 项 Windows x64 集成测试和 13 项服务端兼容检查通过。两线程测试覆盖首批和后续批次读取，两种服务端配置汇编后仍各有相同的 9 个外部依赖。
+
+三次独立复测中，`bln` 类初始化、构造方法和对应的 Lambda 均正常返回，每次完成 67 次 `DataFixerBuilder.addSchema` 调用。随后 `azx.a` 在偏移 2552 触发线程池初始化，`MethodHandleNatives.objectFieldOffset` 找不到 `LinkedTransferQueue.sweepVotes` 的实例字段地址映射。正式启动流程复用了 1,668 个依赖包，五项隔离初始化检查通过。无账号 `Main.main` 仍在必填参数检查处停止，未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

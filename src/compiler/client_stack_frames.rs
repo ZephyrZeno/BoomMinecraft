@@ -11,7 +11,7 @@ use super::{
     symbolic::JavaType,
 };
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 const FRAME: &str = "java/lang/StackFrameInfo";
 const MEMBER: &str = "java/lang/invoke/MemberName";
@@ -23,6 +23,7 @@ pub(super) const TEXT: &str = "boom_client_frame_text";
 pub(super) struct Tables {
     pub traverser: usize,
     pub array: usize,
+    pub walker_mask: String,
     pub kernel: String,
     pub rows: String,
     pub text: String,
@@ -128,6 +129,69 @@ fn metadata(c: &Catalog, frames: &[FrameMethod]) -> Result<(Vec<u32>, Vec<u32>)>
     Ok((rows, text.words))
 }
 
+// Only bridge methods from the replay session's validated metafactory pool
+// are hidden. Proxies, method-handle forms and user-written lambda bodies
+// retain their own policies. The shared trace and access flags stay intact.
+fn hidden_lambda(s: &ReplaySession<'_>, m: &FrameMethod) -> Result<bool> {
+    if m.flags & 4 == 0 || m.flags & 128 != 0 || !m.assembly_emitted {
+        return Ok(false);
+    }
+    let Some(g) = s.lambdas.generated(m.class_id) else {
+        return Ok(false);
+    };
+    let slot = g
+        .entry
+        .methods()
+        .position(|id| id == m.id)
+        .context("Unknown lambda frame method")?;
+    ensure!(
+        g.entry.class == m.class_id
+            && g.ir.class_id == m.class_id
+            && g.ir.origin.sha256 == m.class_sha256
+            && m.source_id == "boom:lambda-v1"
+            && matches!(m.flags, 4 | 5)
+            && m.code_sha256.is_some()
+            && g.ir
+                .methods
+                .get(slot)
+                .is_some_and(|decl| decl.id == m.id && decl.code_sha256 == m.code_sha256)
+            && g.raw
+                .methods
+                .get(slot)
+                .and_then(|raw| raw.code.as_ref())
+                .is_some_and(|code| code.bytes.len() == m.code_length),
+        "Inconsistent lambda frame {}",
+        m.id
+    );
+    Ok(true)
+}
+
+// Use the physical TracePool ordinal, since nominal IDs can have gaps.
+fn walker_mask(selected: impl ExactSizeIterator<Item = Result<bool>>) -> Result<String> {
+    let count = selected.len();
+    ensure!((1..=1048576).contains(&count), "Invalid walker mask size");
+    let mut bits = vec![0u32; count.div_ceil(32)];
+    for (ordinal, hidden) in selected.enumerate() {
+        if hidden? {
+            bits[ordinal / 32] |= 1 << (ordinal % 32);
+        }
+    }
+    let mut out = format!(
+        "SW_CLIENT_LAMBDA_ROWS EQU {count}\n.const\nALIGN 4\nsw_client_lambda_bits LABEL DWORD\n"
+    );
+    for chunk in bits.chunks(12) {
+        out.push_str(" DWORD ");
+        for (i, word) in chunk.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write!(out, "{word}")?;
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 fn layout(
     s: &ReplaySession<'_>,
     id: usize,
@@ -225,6 +289,7 @@ pub(super) fn build(
     Ok(Tables {
         traverser,
         array,
+        walker_mask: walker_mask(frames.iter().map(|m| hidden_lambda(s, m)))?,
         kernel,
         rows,
         text,
@@ -252,6 +317,16 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walker_bitmap_tracks_physical_ordinals_and_rejects_inconsistent_frames() -> Result<()> {
+        let mask = walker_mask((0..65).map(|n| Ok(matches!(n, 0 | 31 | 32 | 64))))?;
+        assert!(mask.starts_with("SW_CLIENT_LAMBDA_ROWS EQU 65\n"));
+        assert!(mask.ends_with(" DWORD 2147483649,1,1\n"));
+        assert!(walker_mask(std::iter::empty()).is_err());
+        assert!(walker_mask(std::iter::once(Err(anyhow::anyhow!("bad frame")))).is_err());
+        Ok(())
+    }
 
     #[test]
     fn member_kinds_respect_static_private_final_interface_and_caller_flags() {

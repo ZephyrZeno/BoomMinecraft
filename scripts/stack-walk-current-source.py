@@ -275,10 +275,28 @@ def native_assembly(model,*,frame_api):
     return text+'END\n',sorted(procs+data)
 
 
+def _class_only_calls(kernel):
+    # The class-only build never defines SW_FRAME_INFO. Its client helper
+    # is local to the combined client image, not an external runtime import.
+    require(not re.search(r'(?im)^\s*SW_FRAME_INFO\b', kernel), 'Unexpected frame mode definition')
+    calls = set()
+    client_frames = False
+    for line in kernel.splitlines():
+        instruction = line.strip()
+        if instruction == 'IFDEF SW_FRAME_INFO':
+            client_frames = True
+        elif instruction in ('ELSE', 'ENDIF'):
+            client_frames = False
+        elif match := re.fullmatch(r'call\s+(\w+)', instruction):
+            if not (client_frames and match[1] == 'sw_client_frame'):
+                calls.add(match[1])
+    return calls
+
+
 def runtime_assembly(kernel):
     require(isinstance(kernel,str)and kernel.strip(),'Explicit current kernel source required')
     definitions=set(re.findall(r'(?m)^(\w+) PROC\b',kernel))
-    calls=set(re.findall(r'(?m)^\s*call (\w+)\s*$',kernel))-definitions
+    calls=_class_only_calls(kernel)-definitions
     require(calls==set(RUNTIME_PROCS),'Kernel external call interface differs')
     require(set(re.findall(r'(?m)^PUBLIC (\w+)\s*$',kernel))==
         {SERVICE,'boom_stack_walk_active_count','boom_stack_walk_counters'},'Kernel exports differ')

@@ -60,6 +60,20 @@ class HiddenLambda(unittest.TestCase):
         self.assertIn('cmp DWORD PTR [rdi+24],edx', service)
         self.assertNotIn(L.OLD_TEST, service)
 
+    def test_frame_helper_is_private_to_the_client_mode(self):
+        kernel = L.BASE.read_text('utf8')
+        wrapper = W.runtime_assembly(kernel)
+        self.assertNotIn('EXTERN sw_client_frame:', wrapper)
+        self.assertIn(kernel.rstrip(), wrapper)
+        for changed in (
+            kernel + '\n call sw_client_frame\n',
+            kernel + '\nIFDEF SW_FRAME_INFO\nELSE\n call sw_client_frame\nENDIF\n',
+            kernel.replace('call sw_client_frame', 'call unexpected_runtime'),
+            'SW_FRAME_INFO EQU 1\n' + kernel,
+        ):
+            with self.assertRaises(ValueError):
+                W.runtime_assembly(changed)
+
     def test_unknown_generator(self):
         self.row['contract']['rule'] = 'unverified'
         self.assertRaises(ValueError, self.project)
