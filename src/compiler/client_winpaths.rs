@@ -26,6 +26,7 @@ pub(super) const IMPORTS: &[&str] = &[
     "DeviceIoControl",
     "FindClose",
     "FindFirstFileW",
+    "FindNextFileW",
     "FormatMessageW",
     "GetCurrentDirectoryW",
     "GetDiskFreeSpaceExW",

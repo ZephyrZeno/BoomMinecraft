@@ -2,7 +2,8 @@
 //! fields are only referenced by initIDs, outside the bytecode graph.
 use super::{
     batch_metadata, batch_unsafe_fields as fields,
-    client_jimage::append,
+    client_files::context_kernel,
+    client_jimage::{append, section},
     client_process::{Field, java},
     client_winpaths::THROWABLE,
     hierarchy,
@@ -26,12 +27,17 @@ pub(super) const QUERY: (&str, &str) = (
 );
 // Both operations use the same leased native buffers and exception roots.
 pub(super) const CREATE: (&str, &str) = (QUERY.0, "boom_windows_nio_create_directory");
+pub(super) const DIRECTORY: (&str, &str) = (
+    "boom_windows_directory_pool",
+    "boom_windows_directory_service",
+);
+const FIRST: &str = "sun/nio/fs/WindowsNativeDispatcher$FirstFile";
 const STRING: &str = "Ljava/lang/String;";
 // WindowsNativeDispatcher.initIDs registration order in the locked JDK.
 // The actual field IDs, offsets and type IDs must come from this compilation.
 const GROUPS: [(&str, &[(&str, &str)]); 7] = [
     (
-        "sun/nio/fs/WindowsNativeDispatcher$FirstFile",
+        FIRST,
         &[("handle", "J"), ("name", STRING), ("attributes", "I")],
     ),
     (
@@ -104,6 +110,57 @@ const CREATE_KERNEL: &str =
     include_str!("../../native/providers/windows_nio_create_directory.asm.inc");
 const ERROR_KERNEL: &str = include_str!("../../native/providers/windows_nio_throw_error.asm.inc");
 
+const DIRECTORY_OWNER: &str =
+    include_str!("../../native/providers/windows_directory_owner.asm.inc");
+const DIRECTORY_KERNEL: &str = include_str!("../../native/providers/windows_directory.asm.inc");
+
+// The original initIDs kernel checked only the last word. In a client
+// Context32 that word points at the initialization pool, even on success.
+// Preserve both the error code and the actual pending Throwable checks.
+fn dispatcher_kernel(src: &str) -> Result<String> {
+    const GUARD: &str =
+        " cmp DWORD PTR [rbx],0\n jne wni_done\n cmp QWORD PTR [rbx+24],0\n jne wni_done\n";
+    let src = src.replace("\r\n", "\n");
+    ensure!(
+        src.matches(GUARD).count() == 3 && src.matches("[rbx+24]").count() == 3,
+        "Changed Windows dispatcher context guards"
+    );
+    Ok(src.replace(GUARD, &GUARD.replace("[rbx+24]", "[rbx+16]")))
+}
+
+// Only the persistent handle owner and its drain belong in the client.
+// The provider's standalone file report is specific to the development host.
+fn directory(first: usize, error: usize, ctor: usize, throwable: usize) -> Result<String> {
+    let mut out = String::from(include_str!(
+        "../../native/kernels/client_find_data_abi.asm.inc"
+    ));
+    out.push('\n');
+    append(
+        &mut out,
+        section(
+            DIRECTORY_OWNER,
+            ".data",
+            "boom_windows_directory_counters QWORD 8 DUP(0)",
+        )?,
+    );
+    append(
+        &mut out,
+        section(
+            DIRECTORY_OWNER,
+            ".code",
+            "boom_windows_directory_drain ENDP",
+        )?,
+    );
+    let service = DIRECTORY_KERNEL
+        .replace("WDR_FIRST_LAYOUT", &format!("boom_layout{first}"))
+        .replace("WDR_EXCEPTION_CLASS", &format!("boom_class{error}"))
+        .replace("WDR_EXCEPTION_LAYOUT", &format!("boom_layout{error}"))
+        .replace("WDR_EXCEPTION_CTOR", &format!("boom_m{ctor}"))
+        .replace("WDR_THROWABLE_TYPE", &format!("boom_t{throwable}"));
+    append(&mut out, &service);
+    Ok(out)
+}
+
 pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> Result<String> {
     ensure!(
         uf.abi == fields::CLIENT_FIELD_ABI && uf.record_bytes == 64 && uf.page_fields == 1024,
@@ -117,6 +174,7 @@ pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> 
         "Unexpected WindowsException flags"
     );
     let (mut groups, mut records, mut rows) = (String::new(), String::new(), String::new());
+    let mut first_fields = String::new();
     let mut first = 0;
     for (owner, specs) in GROUPS {
         let id = java(c, owner)?;
@@ -145,6 +203,13 @@ pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> 
             let i = first + index;
             let map = f.map_id(s)?;
             let offset = f.offset(s)?;
+            if owner == FIRST {
+                writeln!(
+                    first_fields,
+                    "WDR_FIRST_{} EQU {offset}",
+                    f.name.to_ascii_uppercase()
+                )?;
+            }
             let kind = fields::field_kind(f.desc)?;
             let bytes = hierarchy::storage_bytes(f.desc)?;
             let reference = u32::from(f.desc == STRING);
@@ -204,9 +269,9 @@ pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> 
  QWORD WNID_FIELD_COUNT DUP(0)",
         IDS.0
     )?;
-    append(&mut body, ID_KERNEL);
+    append(&mut body, &dispatcher_kernel(ID_KERNEL)?);
     append(&mut body, SPAN_KERNEL);
-    let throw = ERROR_KERNEL
+    let throw = context_kernel(ERROR_KERNEL, 4)?
         .replace("WNFA_ERROR_CLASS", &format!("boom_class{error}"))
         .replace("WNFA_ERROR_LAYOUT", &format!("boom_layout{error}"))
         .replace("WNFA_ERROR_CTOR", &format!("boom_m{ctor}"))
@@ -216,8 +281,10 @@ pub(super) fn emit(s: &ReplaySession<'_>, uf: &fields::Summary, ctor: usize) -> 
     for name in ["slots", "throwable_roots", "throwable_root_count"] {
         writeln!(body, "PUBLIC boom_windows_nio_attributes_{name}")?;
     }
-    append(&mut body, QUERY_KERNEL);
+    append(&mut body, &context_kernel(QUERY_KERNEL, 3)?);
     append(&mut body, CREATE_KERNEL);
+    body.push_str(&first_fields);
+    body.push_str(&directory(java(c, FIRST)?, error, ctor, throwable)?);
     Ok(body)
 }
 
@@ -232,12 +299,19 @@ pub(super) fn verify(
         "boom_native_memory_span_release",
         "boom_windows_nio_throw_error",
         "boom_windows_nio_attributes_drain",
+        "boom_windows_directory_drain",
+        "boom_windows_directory_counters",
         "boom_windows_nio_attributes_throwable_roots",
         "boom_windows_nio_attributes_throwable_root_count",
     ] {
         ensure!(defs.contains(name), "Missing Windows file service {name}");
     }
     for name in [
+        "FindFirstFileW".to_owned(),
+        "FindNextFileW".to_owned(),
+        "FindClose".to_owned(),
+        "boom_java_property_copy".to_owned(),
+        "boom_java_platform_properties_pool".to_owned(),
         "CreateDirectoryW".to_owned(),
         "GetFileAttributesExW".to_owned(),
         "GetLastError".to_owned(),
@@ -266,6 +340,49 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nio_checks_pending_throwables_without_rejecting_client_metadata() -> Result<()> {
+        for (src, n) in [
+            (dispatcher_kernel(ID_KERNEL)?, 3),
+            (context_kernel(QUERY_KERNEL, 3)?, 3),
+            (context_kernel(ERROR_KERNEL, 4)?, 4),
+        ] {
+            assert!(!src.contains(" cmp QWORD PTR [rbx+24],0"));
+            assert_eq!(src.matches(" cmp QWORD PTR [rbx+16],0").count(), n);
+        }
+        assert!(dispatcher_kernel(&ID_KERNEL.replacen("jne wni_done", "je wni_done", 1)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn directory_binds_the_image_and_omits_the_debug_writer() -> Result<()> {
+        let src = directory(19, 33, 72, 26)?;
+        for expected in [
+            "lea rdx,boom_layout19",
+            "lea rcx,boom_class33",
+            "lea rdx,boom_layout33",
+            "call boom_m72",
+            "lea r9,boom_t26",
+            "call FindFirstFileW",
+            "call FindNextFileW",
+            "call FindClose",
+            "boom_windows_directory_drain PROC",
+            "boom_windows_directory_service PROC",
+        ] {
+            assert!(src.contains(expected), "{expected}");
+        }
+        for forbidden in [
+            "wdr_report_name",
+            "write_report",
+            "CreateFileW",
+            "WriteFile",
+            "WDR_EXCEPTION_",
+        ] {
+            assert!(!src.contains(forbidden), "{forbidden}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn dispatcher_keeps_the_complete_registration_domain() {
         let rows: Vec<_> = GROUPS

@@ -962,6 +962,14 @@ JDK 自带的 `BoundMethodHandle$Species_L` 等类和运行中生成的 `Species
 
 本次复用了 1,668 个依赖包中的 1,667 个，新增两个汇编方法体。七项原生适配中，四个符号原来就在未解析清单中，清单从 2,186 项减至 2,182 项。下一处停在 `Files.newDirectoryStream` 使用的 `WindowsNativeDispatcher.FindFirstFile0`。601 项单元测试、23 项 Windows x64 集成测试和五项隔离初始化检查通过。正式无账号入口仍因缺少 `accessToken` 停止，尚未进入主菜单。
 
+### Windows 目录遍历
+
+[客户端 NIO 适配](../src/compiler/client_nio.rs)将 `FindFirstFile0`、`FindFirstFile1`、`FindNextFile0` 和 `FindClose` 接到[目录汇编服务](../native/providers/windows_directory.asm.inc)。`FirstFile` 的字段偏移来自这次编译的对象布局，[SDK 检查](../tests/client_directory.rs)核对 Windows 查找结果的大小、字段和结束标记。初始化、文件属性查询和异常构造现在检查上下文中偏移 16 的待处理异常，保留偏移 24 的客户端初始化信息。
+
+七次隔离测试覆盖两种读取方式、中文文件名、遍历结束、找不到文件、无效句柄和退出时回收遗留句柄。另四次检查覆盖文件大小、新建目录、缺失文件和重复创建。四次独立版本查询各完成八次目录调用，均打开和关闭一个句柄，退出时没有未归还的缓冲区。下一处停在 `DirectMethodHandle$Holder.newInvokeSpecial` 调用的 `X500Principal(X500Name)`，反射表中有构造方法声明，尚无可调用的汇编方法体。
+
+1,668 个依赖包全部复用，未解析符号从 2,182 项减至 2,178 项。603 项单元测试、24 项 Windows x64 集成测试和五项隔离初始化检查通过。无账号 `Main` 仍因缺少 `accessToken` 停止，尚未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

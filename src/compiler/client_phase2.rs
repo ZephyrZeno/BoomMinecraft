@@ -54,7 +54,7 @@ const LONG_CAS: (&str, &str) = (
     "boom_provider_atomic_long_cas_pool",
     "boom_provider_atomic_long_cas_service",
 );
-const SPECS: [(&str, &str, &str, u16, u32); 38] = [
+const SPECS: [(&str, &str, &str, u16, u32); 42] = [
     (WINDOWS, "initIDs", "()V", 0x10a, 0),
     (ATOMIC_LONG, "VMSupportsCS8", "()Z", 0x10a, 0),
     (
@@ -237,6 +237,22 @@ const SPECS: [(&str, &str, &str, u16, u32); 38] = [
     (nio::OWNER, "initIDs", "()V", 0x10a, 0),
     (nio::OWNER, "GetFileAttributesEx0", "(JJ)V", 0x10a, 0),
     (nio::OWNER, "CreateDirectory0", "(JJ)V", 0x10a, 0),
+    (
+        nio::OWNER,
+        "FindFirstFile0",
+        "(JLsun/nio/fs/WindowsNativeDispatcher$FirstFile;)V",
+        0x10a,
+        0,
+    ),
+    (nio::OWNER, "FindFirstFile1", "(JJ)J", 0x10a, 1),
+    (
+        nio::OWNER,
+        "FindNextFile0",
+        "(JJ)Ljava/lang/String;",
+        0x10a,
+        2,
+    ),
+    (nio::OWNER, "FindClose", "(J)V", 0x108, 3),
 ];
 const PATH: Field = Field {
     owner: FILE,
@@ -461,8 +477,13 @@ pub(super) fn build(
             _ if m.class_id == io_util || m.class_id == file_dispatcher => files::CHANNELS,
             _ if m.class_id == output => output::SERVICE,
             "initIDs" if m.class_id == dispatcher => nio::IDS,
-            "GetFileAttributesEx0" => nio::QUERY,
+            "GetFileAttributesEx0" if m.class_id == dispatcher => nio::QUERY,
             "CreateDirectory0" if m.class_id == dispatcher => nio::CREATE,
+            "FindFirstFile0" | "FindFirstFile1" | "FindNextFile0" | "FindClose"
+                if m.class_id == dispatcher =>
+            {
+                nio::DIRECTORY
+            }
             "initIDs" => (FILE_POOL, FILE_INIT),
             "setBootLoaderUnnamedModule0" => ("boom_java_class_pool", PUBLISH),
             "registerNatives" | "retrieveDirectives" => loader::ASSERTIONS,
@@ -525,6 +546,7 @@ pub(super) fn verify(
         nio::IDS,
         nio::QUERY,
         nio::CREATE,
+        nio::DIRECTORY,
         files::IDS,
         files::RANDOM,
         files::READER,

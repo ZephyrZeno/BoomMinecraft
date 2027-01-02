@@ -712,7 +712,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 288);
+        assert_eq!(specs.len(), 292);
         use super::super::client_heap_management as beans;
         assert_eq!(
             client_process::CALLBACKS[beans::CALLBACKS],
@@ -869,6 +869,10 @@ mod tests {
             (super::super::client_nio::OWNER, "initIDs", 0),
             (super::super::client_nio::OWNER, "GetFileAttributesEx0", 0),
             (super::super::client_nio::OWNER, "CreateDirectory0", 0),
+            (super::super::client_nio::OWNER, "FindFirstFile0", 0),
+            (super::super::client_nio::OWNER, "FindFirstFile1", 1),
+            (super::super::client_nio::OWNER, "FindNextFile0", 2),
+            (super::super::client_nio::OWNER, "FindClose", 3),
             (super::super::client_files::RAF, "getFilePointer", 3),
             (super::super::client_files::RAF, "setLength0", 8),
             (super::super::client_files::INPUT, "readBytes", 2),

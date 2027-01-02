@@ -11,6 +11,7 @@ EXTERN boom_builtin_net_platform_close:PROC
 EXTERN boom_builtin_net_pool:BYTE
 EXTERN boom_inet_resolver_native_resources:BYTE
 EXTERN boom_inet_resolver_drain_resources:PROC
+EXTERN boom_windows_directory_drain:PROC
 EXTERN boom_random_access_file_io_drain:PROC
 EXTERN boom_class_ensure32:PROC
 EXTERN boom_client_init_pool:BYTE
@@ -409,6 +410,13 @@ close_native_memory:
  je close_memory
  cmp DWORD PTR [receipt+8],18
  je close_memory
+ ; Try both handle tables even if directory cleanup fails. The memory
+ ; owner drains NIO attributes separately before releasing its buffers.
+ call boom_windows_directory_drain
+ test eax,eax
+ jz close_random_access
+ mov DWORD PTR [receipt+44],10
+close_random_access:
  call boom_random_access_file_io_drain
  test eax,eax
  jz close_memory
