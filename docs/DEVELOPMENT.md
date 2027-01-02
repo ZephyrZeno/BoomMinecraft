@@ -986,6 +986,14 @@ JDK 的 `X500Name.asX500Principal` 通过反射调用包级构造方法 `X500Pri
 
 三次独立复测中，`bln` 类初始化、构造方法和对应的 Lambda 均正常返回，每次完成 67 次 `DataFixerBuilder.addSchema` 调用。随后 `azx.a` 在偏移 2552 触发线程池初始化，`MethodHandleNatives.objectFieldOffset` 找不到 `LinkedTransferQueue.sweepVotes` 的实例字段地址映射。正式启动流程复用了 1,668 个依赖包，五项隔离初始化检查通过。无账号 `Main.main` 仍在必填参数检查处停止，未进入主菜单。
 
+### JDK 实例字段的 VarHandle 映射
+
+[字段收集器](../src/compiler/client_unsafe.rs)现在识别已编译的 `java.base` 方法中对 `MethodHandles.Lookup.findVarHandle` 的调用。类、名称和类型由同一基本块内的简单指令给出时，按声明类和名称选择实例字段。分支汇合或类型表达式较复杂时，保留当前方法中类字面量能指向的候选字段。汇编运行时仍会检查实际类型、访问标记和接收者。
+
+对照两次构建的 274,148 个字段，原有 125,384 张实例字段映射全部保留，自动补齐 5 个并发类的 6 张映射。`LinkedTransferQueue.sweepVotes` 的两个接收者布局都指向偏移 16 的四字节整数。三次隔离执行的结果一致。每次队列初始化成功，`Executors.newCachedThreadPool` 正常返回两次，`DataFixerBuilder.addSchema` 的成功返回次数从 67 增至 139。
+
+第 140 次注册进入 `Schema.registerEntities` 的递归调用。`HashMap.newNode` 调用节点构造方法时，[编译器生成的深度检查](../src/compiler/numeric.rs)在 128 层触发状态 10，其中 92 层为同一 `Schema.registerEntities` 方法。该路径由隔离诊断执行。打包版无账号入口仍因缺少 `accessToken` 停止。607 项单元测试、25 项 Windows x64 集成测试和五项隔离初始化检查通过。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

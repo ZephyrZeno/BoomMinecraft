@@ -1,4 +1,4 @@
-//! Unsafe can reach instance fields without a bytecode field reference.
+//! Unsafe and VarHandle lookups can reach fields without a direct field access.
 //! Reserve their ordinary receiver maps in the client image. The original
 //! Java call and the runtime's name, cookie and receiver checks stay intact.
 use super::{
@@ -8,10 +8,48 @@ use super::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-fn field_lookup(c: &Constant) -> bool {
-    matches!(c, Constant::Method { owner, name, descriptor, interface: false }
-        if owner == "jdk/internal/misc/Unsafe" && name == "objectFieldOffset"
-            && descriptor == "(Ljava/lang/Class;Ljava/lang/String;)J")
+enum FieldLookup {
+    Offset,
+    VarHandle,
+}
+
+fn field_lookup(c: &Constant) -> Option<FieldLookup> {
+    let Constant::Method {
+        owner,
+        name,
+        descriptor,
+        interface: false,
+    } = c
+    else {
+        return None;
+    };
+    match (owner.as_str(), name.as_str(), descriptor.as_str()) {
+        (
+            "jdk/internal/misc/Unsafe",
+            "objectFieldOffset",
+            "(Ljava/lang/Class;Ljava/lang/String;)J",
+        ) => Some(FieldLookup::Offset),
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findVarHandle",
+            "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;",
+        ) => Some(FieldLookup::VarHandle),
+        _ => None,
+    }
+}
+
+// A simple Class argument consumes no preceding operand. A computed
+// argument can span arbitrary code, so do not infer a literal name there.
+fn class_load(constants: &BTreeMap<u16, Constant>, i: &Instruction) -> bool {
+    let constant = i.constant().and_then(|k| constants.get(&k));
+    match i.effective_opcode() {
+        18 | 19 => matches!(constant, Some(Constant::Class(_))),
+        25 | 42..=45 => true,
+        178 => {
+            matches!(constant, Some(Constant::Field { descriptor, .. }) if descriptor == "Ljava/lang/Class;")
+        }
+        _ => false,
+    }
 }
 
 fn requests(
@@ -27,26 +65,39 @@ fn requests(
         None
     };
     for (n, call) in code.iter().enumerate() {
-        if call.opcode != 182
-            || !call
-                .constant()
-                .and_then(|k| constants.get(&k))
-                .is_some_and(field_lookup)
-        {
+        if call.opcode != 182 {
             continue;
         }
+        let Some(lookup) = call
+            .constant()
+            .and_then(|k| constants.get(&k))
+            .and_then(field_lookup)
+        else {
+            continue;
+        };
         // Only narrow the demand when the arguments are consecutive
-        // instructions in this block. At a join the previous instruction
-        // is not necessarily the producer of the value on the stack.
-        let name = match code[..n].last().and_then(literal) {
-            Some(Constant::StringUtf16(s)) if !block_starts.contains(&n) => Some(s.as_slice()),
+        // instructions in this block. findVarHandle takes an extra Class
+        // after the name, typically a class literal or a primitive TYPE.
+        let end = match lookup {
+            FieldLookup::Offset => Some(n),
+            FieldLookup::VarHandle => n
+                .checked_sub(1)
+                .filter(|&i| !block_starts.contains(&i) && class_load(constants, &code[i])),
+        };
+        let at = end
+            .filter(|_| !block_starts.contains(&n))
+            .and_then(|i| i.checked_sub(1));
+        let name = match at.and_then(|i| literal(&code[i])) {
+            Some(Constant::StringUtf16(s)) => Some(s.as_slice()),
             _ => None,
         };
-        if name.is_some() && n >= 2 && !block_starts.contains(&(n - 1)) {
-            if let Some(Constant::Class(owner)) = literal(&code[n - 2]) {
-                visit(owner, name);
-                continue;
-            }
+        if let (Some(i), Some(name)) = (at, name)
+            && i != 0
+            && !block_starts.contains(&i)
+            && let Some(Constant::Class(owner)) = literal(&code[i - 1])
+        {
+            visit(owner, Some(name));
+            continue;
         }
         // ForkJoinPool and InnocuousThread keep class literals in locals.
         // Conservatively include each possible literal in this method. No
@@ -68,7 +119,7 @@ pub(super) fn capture(
     if class.origin.loader != "bootstrap"
         || class.origin.source_id != "jdk:java.base"
         || class.origin.generated.is_some()
-        || !class.constants.values().any(field_lookup)
+        || !class.constants.values().any(|c| field_lookup(c).is_some())
     {
         return;
     }
@@ -121,6 +172,14 @@ mod tests {
                 },
             ),
             (4, Constant::Class("java/lang/Thread".into())),
+            (5, Constant::Method {
+                owner: owner.into(), name: "findVarHandle".into(),
+                descriptor: "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;".into(),
+                interface: false,
+            }),
+            (6, Constant::Field { owner:"java/lang/Integer".into(), name:"TYPE".into(), descriptor:"Ljava/lang/Class;".into() }),
+            (7, Constant::Class("java/util/concurrent/LinkedTransferQueue".into())),
+            (8, Constant::StringUtf16("sweepVotes".encode_utf16().collect())),
         ]);
         let mut result = Vec::new();
         requests(
@@ -137,6 +196,46 @@ mod tests {
         result
     }
     const UNSAFE: &str = "jdk/internal/misc/Unsafe";
+    const LOOKUP: &str = "java/lang/invoke/MethodHandles$Lookup";
+
+    #[test]
+    fn var_handle_lookup_tracks_the_owner_before_the_name_and_type() {
+        for ty in [&[178, 0, 6][..], &[18, 4], &[19, 0, 4], &[43]] {
+            let code = [&[18, 1, 87, 18, 7, 19, 0, 8][..], ty, &[182, 0, 5, 176]].concat();
+            assert_eq!(
+                keys(&code, &[0], LOOKUP),
+                vec![(
+                    "java/util/concurrent/LinkedTransferQueue".into(),
+                    Some("sweepVotes".into())
+                )]
+            );
+            assert!(keys(&code, &[0], "other/Lookup").is_empty());
+        }
+        let static_call = [18, 7, 18, 8, 178, 0, 6, 184, 0, 5, 176];
+        assert!(keys(&static_call, &[0], LOOKUP).is_empty());
+    }
+
+    #[test]
+    fn var_handle_lookup_does_not_narrow_across_joins_or_computed_types() {
+        let mut code = [18, 1, 87, 18, 7, 18, 8, 178, 0, 6, 182, 0, 5, 176];
+        let candidates = vec![
+            ("java/lang/Module".into(), None),
+            ("java/util/concurrent/LinkedTransferQueue".into(), None),
+        ];
+        for join in [4, 5] {
+            assert_eq!(keys(&code, &[0, join], LOOKUP), candidates);
+        }
+        let mixed = keys(&code, &[0, 3], LOOKUP);
+        assert_eq!(mixed.len(), 2);
+        assert!(
+            mixed
+                .iter()
+                .all(|(_, name)| name.as_deref() == Some("sweepVotes"))
+        );
+        code[7] = 180; // getfield consumes a receiver
+        assert_eq!(keys(&code, &[0], LOOKUP), candidates);
+    }
+
     #[test]
     fn literal_lookup_keeps_its_owner_and_name() {
         let code = [18, 4, 87, 18, 1, 19, 0, 2, 182, 0, 3, 173];
