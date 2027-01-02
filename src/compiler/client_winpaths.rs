@@ -1,11 +1,12 @@
-//! Read-only Windows java.io operations and their normal IOException path.
+//! Windows java.io operations and their normal IOException path.
 //! The kernels consume Java strings from this image, call the original String
 //! methods and construct an IOException using the compiled JDK constructor.
 use super::{
     client_process::{CALLBACKS, Field, java},
     original_replay::ReplaySession,
+    symbolic::JavaType,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::fmt::Write as _;
 
 pub(super) const ERROR: &str = "java/io/IOException";
@@ -18,11 +19,53 @@ pub(super) const QUERIES: (&str, &str) = (
     "boom_provider_windows_file_queries_pool",
     "boom_provider_windows_file_queries_service",
 );
+// The first seven operations share the query dispatcher. These four reuse
+// its File.path binding and path conversion, with distinct assembly entries.
+pub(super) const FILE_OPS: [(&str, &str, u32, &str); 4] = [
+    (
+        "list0",
+        "(Ljava/io/File;)[Ljava/lang/String;",
+        7,
+        "boom_windows_file_list",
+    ),
+    (
+        "createDirectory0",
+        "(Ljava/io/File;)Z",
+        8,
+        "boom_windows_file_create_directory",
+    ),
+    (
+        "createFileExclusively0",
+        "(Ljava/lang/String;)Z",
+        9,
+        "boom_windows_file_create_exclusive",
+    ),
+    (
+        "delete0",
+        "(Ljava/io/File;)Z",
+        10,
+        "boom_windows_file_delete",
+    ),
+];
+
+pub(super) fn file_service(
+    name: &str,
+    descriptor: &str,
+    operation: u32,
+) -> Result<(&'static str, &'static str)> {
+    FILE_OPS
+        .into_iter()
+        .find(|&(n, d, op, _)| (n, d, op) == (name, descriptor, operation))
+        .map(|(_, _, _, service)| (QUERIES.0, service))
+        .context("Unexpected WinNTFileSystem file operation")
+}
+
 pub(super) const TRACE: (&str, &str) = ("boom_normal_throwable_pool", "boom_normal_throwable_fill");
 pub(super) const IMPORTS: &[&str] = &[
     "CloseHandle",
     "CreateDirectoryW",
     "CreateFileW",
+    "DeleteFileW",
     "DeviceIoControl",
     "FindClose",
     "FindFirstFileW",
@@ -45,6 +88,8 @@ pub(super) const IMPORTS: &[&str] = &[
     "HeapFree",
     "LocalAlloc",
     "LocalFree",
+    "RemoveDirectoryW",
+    "SetFileAttributesW",
     "SetLastError",
 ];
 
@@ -178,10 +223,23 @@ pub(super) fn emit(
         text,
         "ALIGN 8\nPUBLIC {pool}\n{pool} DWORD 059514657h,1\n QWORD OFFSET boom_heap_ptr,OFFSET boom_provider_winnt_file_pool\n QWORD OFFSET boom_field_map{map},OFFSET wfq_string_pool"
     )?;
+    let string_array =
+        s.universe()
+            .array_id(c, "bootstrap", &JavaType::field("[Ljava/lang/String;")?)?;
+    // Emit wfq_nt_path once in this unit. In particular, exclusive creation
+    // receives a String, while the other operations read the inherited File.path.
     let query = link(
         "WFQ",
-        include_str!("../../native/providers/windows_file_queries.asm.inc"),
+        concat!(
+            include_str!("../../native/providers/windows_file_queries.asm.inc"),
+            "\nWFL_ENABLE_CREATE EQU 1\nWFL_ENABLE_EXCLUSIVE EQU 1\nWFL_ENABLE_DELETE EQU 1\n",
+            include_str!("../../native/providers/windows_file_exclusive.asm.inc"),
+            "\n",
+            include_str!("../../native/providers/windows_file_list.asm.inc"),
+        ),
     )
+    .replace("WFL_PATH_MAP", &format!("boom_field_map{map}"))
+    .replace("WFL_ARRAY_TYPE", &format!("boom_t{string_array}"))
     .replace("WFQ_FILE_LAYOUT", &format!("boom_layout{file}"))
     .replace("WFQ_FILE_CLASS", &file.to_string())
     .replace("WFQ_PATH_INDEX", &index.to_string())
@@ -194,6 +252,22 @@ pub(super) fn emit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_services_require_the_exact_source_and_operation() -> Result<()> {
+        for (name, descriptor, operation, service) in FILE_OPS {
+            assert_eq!(
+                file_service(name, descriptor, operation)?,
+                (QUERIES.0, service)
+            );
+            assert!(file_service(name, "()Z", operation).is_err());
+            assert!(file_service(name, descriptor, 6).is_err());
+        }
+        // mkdir and delete share a descriptor. Never choose a mutation by shape.
+        assert!(file_service("delete0", "(Ljava/io/File;)Z", 8).is_err());
+        assert!(file_service("createDirectory0", "(Ljava/io/File;)Z", 10).is_err());
+        assert!(file_service("createFileExclusively0", "(Ljava/io/File;)Z", 9).is_err());
+        Ok(())
+    }
     #[test]
     fn inline_windows_primitives_retain_their_instructions_and_data() -> Result<()> {
         let mut s = String::new();

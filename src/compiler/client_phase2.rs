@@ -271,6 +271,7 @@ pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'sta
 {
     SPECS
         .into_iter()
+        .chain(paths::FILE_OPS.map(|(name, desc, op, _)| (WINDOWS, name, desc, 0x102, op)))
         .chain(files::SPECS)
         .chain(output::SPECS)
         .chain(perf::SPECS)
@@ -414,12 +415,8 @@ pub(super) fn build(
     let root = assembly.root;
     let mut body = body(session, mirrors)?;
     body.push_str(&loader::emit(session, methods)?);
-    body.push_str(&paths::emit(
-        session,
-        java(session.catalog(), WINDOWS)?,
-        PATH,
-        callbacks,
-    )?);
+    let windows = java(session.catalog(), WINDOWS)?;
+    body.push_str(&paths::emit(session, windows, PATH, callbacks)?);
     body.push_str(&modules::emit(session, mirrors, snapshot, callbacks)?);
     let map = methods
         .iter()
@@ -496,6 +493,7 @@ pub(super) fn build(
             | "getSpace0"
             | "getNameMax0"
             | "checkAccess0" => paths::QUERIES,
+            _ if m.class_id == windows => paths::file_service(&m.name, &m.descriptor, m.operation)?,
             "fillInStackTrace" => paths::TRACE,
             "VMSupportsCS8" => LONG_CAS,
             "getNativeMap" => image::MAP,
@@ -530,6 +528,7 @@ pub(super) fn verify(
     owners: &BTreeMap<String, usize>,
     headers: &BTreeMap<&str, super::batch_catalog::Header>,
     ids: &[usize; CALLBACKS.len()],
+    string_array: usize,
 ) -> Result<()> {
     let file = owners[FILE];
     let module = owners[MODULE];
@@ -562,7 +561,10 @@ pub(super) fn verify(
         modules::DEFINITIONS,
         paths::CANONICAL,
         paths::QUERIES,
-    ] {
+    ]
+    .into_iter()
+    .chain(paths::FILE_OPS.map(|(_, _, _, service)| (paths::QUERIES.0, service)))
+    {
         ensure!(
             defs.contains(pool) && defs.contains(service),
             "Missing module bootstrap service {service}"
@@ -608,6 +610,7 @@ pub(super) fn verify(
     for name in [
         format!("boom_layout{module}"),
         format!("boom_layout{file}"),
+        format!("boom_t{string_array}"),
         format!("boom_class{file}"),
         format!("boom_class{}", owners[WINDOWS]),
         format!("boom_class{boot}"),

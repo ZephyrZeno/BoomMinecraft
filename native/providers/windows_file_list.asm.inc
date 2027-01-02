@@ -24,6 +24,12 @@ boom_windows_file_create_exclusive ENDP
 ENDIF
 
 IFDEF WFL_ENABLE_DELETE
+EXTERN AcquireSRWLockExclusive:PROC
+EXTERN ReleaseSRWLockExclusive:PROC
+.data?
+ALIGN 8
+wfl_delete_lock QWORD ?
+.code
 PUBLIC boom_windows_file_delete
 boom_windows_file_delete PROC
  mov r10d,10
@@ -219,13 +225,18 @@ IFDEF WFL_ENABLE_DELETE
  mov r12,rax
  cmp WORD PTR [r12],0
  je wfl_release
+ ; Overlapping DeleteFileW calls may both report success for the same
+ ; name. Serialize just the native attribute and removal sequence. Keep
+ ; Java calls, path allocation and the other file operations outside.
+ lea rcx,wfl_delete_lock
+ call AcquireSRWLockExclusive
  mov rcx,r12
  mov edx,80h
  call SetFileAttributesW
  mov rcx,r12
  call GetFileAttributesW
  cmp eax,-1
- je wfl_release
+ je wfl_delete_unlock
  mov rcx,r12
  test eax,10h
  jnz wfl_rmdir
@@ -236,6 +247,9 @@ wfl_rmdir:
 wfl_deleted:
  test eax,eax
  setnz r13b
+wfl_delete_unlock:
+ lea rcx,wfl_delete_lock
+ call ReleaseSRWLockExclusive
  jmp wfl_release
 wfl_keep:
 ENDIF

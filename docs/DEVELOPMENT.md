@@ -1012,6 +1012,16 @@ JDK 的 `X500Name.asX500Principal` 通过反射调用包级构造方法 `X500Pri
 
 打包版无账号启动通过五项隔离初始化检查。实际 `Main.main` 仍因缺少 `accessToken` 停止，两个工作线程正常退出。原版客户端静态覆盖 68,224 / 71,190 个带字节码的方法，加载运行时后剩余 2,178 个未解析符号，其中 122 个需要 Vulkan 适配。尚未进入主菜单。
 
+### 客户端文件操作与 JNA 临时目录
+
+[客户端编译器](../src/compiler/client_winpaths.rs)按类、方法名、描述符和操作编号，将 `WinNTFileSystem` 的 `list0`、`createDirectory0`、`createFileExclusively0` 和 `delete0` 接到已有的 Windows x64 汇编实现。隔离映像通过七组 JDK `File` 测试，覆盖中文和补充字符、长路径、`String[]` 目录列表、递归建目录、拒绝覆盖、删除及父目录不存在时的 `IOException`。
+
+四个线程同时删除同一文件时，修复前 12 轮中有 3 轮出现两个线程都返回成功。[汇编实现](../native/providers/windows_file_list.asm.inc)现在用一把独占锁保护进程内的属性操作和删除调用。路径转换、内存分配和 Java 回调都在锁外。[回归测试](../tests/windows_file_list_native.py)每次重复 16 轮，独立运行 12 次，共 192 轮均只有一个线程返回成功，旁边的文件保持原样。
+
+隔离执行 `Main` 偏移 620 的调用时，JNA 已能创建临时目录、列出文件并清理带标记的临时文件。两个无关的对照文件都保留了下来。解出的 `jnidispatch.dll` 共 254,464 字节，与锁定的 JNA 5.14.0 JAR 中的内容一致。首次出现状态 20 的位置是 `NativeLibraries.load`。这次调用传入 `isBuiltin=false`，而[客户端汇编加载器](../native/providers/native_library_lifecycle.asm.inc)目前只接受内置库。此次没有加载该 DLL。对照[服务端 JNA 适配](JNA_DISPATCH.md)，客户端还缺少五个数值缓冲区类型的 `array()` 方法。
+
+打包版复用 1,689 个依赖包，未解析符号从 2,178 个减至 2,174 个。610 项单元测试、26 项 Windows x64 集成测试和五项隔离初始化检查通过。无账号启动实际执行到 `Main.main` 的必填参数检查，因缺少 `accessToken` 停止，尚未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

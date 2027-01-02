@@ -508,6 +508,7 @@ impl Services {
                     &self.owners,
                     &headers,
                     &lookup.callbacks,
+                    self.array_type,
                 )?;
             }
             if folder == client_workers::GROUP {
@@ -719,7 +720,20 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 292);
+        assert_eq!(specs.len(), 296);
+        for (name, descriptor, operation) in [
+            ("list0", "(Ljava/io/File;)[Ljava/lang/String;", 7),
+            ("createDirectory0", "(Ljava/io/File;)Z", 8),
+            ("createFileExclusively0", "(Ljava/lang/String;)Z", 9),
+            ("delete0", "(Ljava/io/File;)Z", 10),
+        ] {
+            assert!(specs.iter().any(|s| s.group == client_phase2::GROUP
+                && s.owner == "java/io/WinNTFileSystem"
+                && s.name == name
+                && s.descriptor == descriptor
+                && s.access == 0x102
+                && s.operation == Some(operation)));
+        }
         use super::super::client_heap_management as beans;
         assert_eq!(
             client_process::CALLBACKS[beans::CALLBACKS],

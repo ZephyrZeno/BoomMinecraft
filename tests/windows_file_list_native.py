@@ -443,7 +443,6 @@ def exercise(dll, proof, root, create=None, exclusive=None, delete=None):
                     (wide/name).rmdir()
                 wide.rmdir()
             race = root/'delete-once'
-            race.touch()
             ready = Barrier(4, timeout=10)
 
             def delete_once(i):
@@ -451,8 +450,13 @@ def exercise(dll, proof, root, create=None, exclusive=None, delete=None):
                 return run('delete-concurrent-' + str(i), race, None, deleting=True)
 
             with ThreadPoolExecutor(max_workers=4) as pool:
-                winners = list(pool.map(delete_once, range(4)))
-            assert sum(winners) == 1 and not race.exists() and sibling.read_bytes() == b'keep'
+                # Repeat with the same name to catch overlapping successful
+                # deletions and a lock left held on a losing caller's path.
+                for attempt in range(16):
+                    race.touch(exist_ok=False)
+                    winners = list(pool.map(delete_once, range(4)))
+                    assert sum(winners) == 1, (attempt, winners)
+                    assert not race.exists() and sibling.read_bytes() == b'keep'
             results.append('delete-one-winner')
     finally:
         destroy(heap)
