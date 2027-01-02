@@ -239,7 +239,7 @@ pub(crate) struct LaunchInputs {
     pub string_array: usize,
     pub(super) forms: Option<(super::client_hidden::Plan, super::client_hidden::Sources)>,
     pub classes: std::collections::BTreeMap<usize, String>,
-    pub(super) initializers: Option<[Initializer; 3]>,
+    pub(super) initializers: Option<Initializers>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -248,12 +248,46 @@ pub(super) struct Initializer {
     pub method: usize,
 }
 
-pub(super) const LOGGING: &str = "com/mojang/logging/LogUtils";
-pub(super) const SWITCH: &str = "java/lang/runtime/SwitchBootstraps";
+// Ordered wire stages beginning at 19. Only these pinned owners can be
+// selected, and their class records are resolved against each launch image.
+pub(super) struct Check {
+    pub selector: &'static str,
+    pub name: &'static str,
+    loader: &'static str,
+    source: &'static str,
+}
 
-// First client-game static field read after the Guava timers in the locked
-// 1.21.1 Main.main (bytecode 587, getstatic gvu.a).
-pub(super) const TIMER: &str = "gvu";
+impl Check {
+    const fn game(selector: &'static str, name: &'static str) -> Self {
+        Self {
+            selector,
+            name,
+            loader: "vanilla-application",
+            source: super::client_signers::GAME,
+        }
+    }
+}
+
+pub(super) const CHECKS: [Check; 5] = [
+    Check {
+        selector: "L",
+        name: "com/mojang/logging/LogUtils",
+        loader: "vanilla-application",
+        source: "libraries/com/mojang/logging/1.2.7/logging-1.2.7.jar",
+    },
+    Check {
+        selector: "S",
+        name: "java/lang/runtime/SwitchBootstraps",
+        loader: "bootstrap",
+        source: "jdk:java.base",
+    },
+    // Locked Main.main uses getstatic at 587, 590 and 601, then
+    // invokestatic at 609. Each check runs just the owner's initializer.
+    Check::game("T", "gvu"),
+    Check::game("G", "gvq"),
+    Check::game("A", "ab"),
+];
+pub(super) type Initializers = [Initializer; CHECKS.len()];
 
 // Resolve the original initialization paths against this image. Never accept
 // a class name, nominal number or entry address from the command line.
@@ -361,38 +395,28 @@ fn inspect(
         "Different hidden class specialization"
     );
     let initializers = if diagnose_initializers {
-        let log = initializer(
-            store,
-            lookup,
-            &summary.link,
-            LOGGING,
-            "vanilla-application",
-            "libraries/com/mojang/logging/1.2.7/logging-1.2.7.jar",
-        )?;
-        let switch = initializer(
-            store,
-            lookup,
-            &summary.link,
-            SWITCH,
-            "bootstrap",
-            "jdk:java.base",
-        )?;
-        let timer = initializer(
-            store,
-            lookup,
-            &summary.link,
-            TIMER,
-            "vanilla-application",
-            super::client_signers::GAME,
-        )?;
-        ensure!(
-            classes.get(&log.class).is_some_and(|s| s == LOGGING)
-                && classes.get(&switch.class).is_some_and(|s| s == SWITCH)
-                && classes.get(&timer.class).is_some_and(|s| s == TIMER)
-                && lookup.domains.signed_client(timer.class),
-            "Different initializer runtime identities"
-        );
-        Some([log, switch, timer])
+        let mut targets = [Initializer {
+            class: 0,
+            method: 0,
+        }; CHECKS.len()];
+        for (spec, target) in CHECKS.iter().zip(&mut targets) {
+            *target = initializer(
+                store,
+                lookup,
+                &summary.link,
+                spec.name,
+                spec.loader,
+                spec.source,
+            )?;
+            ensure!(
+                classes.get(&target.class).is_some_and(|s| s == spec.name)
+                    && (spec.source != super::client_signers::GAME
+                        || lookup.domains.signed_client(target.class)),
+                "Different initializer runtime identity for {}",
+                spec.name
+            );
+        }
+        Some(targets)
     } else {
         None
     };

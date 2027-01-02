@@ -176,7 +176,7 @@ report_ready:
 
 IFDEF BOOM_INIT_CHECKS
  ; The compiler launches independent processes from one verified image.
- ; L, S and T stop here. Only M constructs arguments and calls Main.main.
+ ; Only M constructs arguments and calls Main.main.
  mov DWORD PTR [receipt+8],19
  lea rcx,init_mode_name
  lea rdx,[rsp+32]
@@ -187,21 +187,8 @@ IFDEF BOOM_INIT_CHECKS
  mov al,BYTE PTR [rsp+32]
  cmp al,'M'
  je build_main_args
- cmp al,'L'
- je check_logging
- cmp al,'S'
- je check_switch
- cmp al,'T'
- jne host_error
- mov DWORD PTR [receipt+8],21
- lea rcx,BOOM_TIMER_CLASS
- jmp check_initializer
-check_switch:
- mov DWORD PTR [receipt+8],20
- lea rcx,BOOM_SWITCH_CLASS
- jmp check_initializer
-check_logging:
- lea rcx,BOOM_LOG_CLASS
+@INIT_ROUTES@
+ jmp host_error
 check_initializer:
  cmp DWORD PTR [rcx+8],0
  jne host_error

@@ -2,7 +2,7 @@
 //! Missing Java providers get distinct non-returning *stops*. They stay
 //! unresolved for application linking, even when the diagnostic PE runs.
 use super::{
-    client_entry::{Initializer, LOGGING, LaunchInputs, SWITCH, TIMER},
+    client_entry::{CHECKS, Initializer, Initializers, LaunchInputs},
     client_hidden,
 };
 use crate::{
@@ -28,6 +28,8 @@ use std::{
 const ENTRY: &str = include_str!("../../native/kernels/client_entry.asm.inc");
 const RECIPE: &str = include_str!("../../native-config/assembly-runtime-build.json");
 const REPORT_NAME: &str = "boom-startup.bin";
+const FIRST_CHECK: u32 = 19;
+const LAST_CHECK: u32 = FIRST_CHECK + CHECKS.len() as u32 - 1;
 const REPORT_BYTES: usize = 48 + 128 * 16 + 16 * 4 + 8;
 
 struct Runtime {
@@ -223,28 +225,34 @@ fn source(
             index + 6
         )?;
     }
-    if let Some([log, switch, timer]) = inputs.initializers {
-        ensure!(
-            log.class != switch.class
-                && log.method != switch.method
-                && timer.class != log.class
-                && timer.class != switch.class
-                && timer.method != log.method
-                && timer.method != switch.method,
-            "Duplicate diagnostic target"
-        );
+    let mut routes = String::new();
+    if let Some(targets) = inputs.initializers {
+        let mut seen_classes = BTreeSet::new();
+        let mut seen_methods = BTreeSet::new();
+        let mut selectors = BTreeSet::from(["M"]);
         writeln!(classes, "BOOM_INIT_CHECKS EQU 1")?;
-        for (binding, target) in [("LOG", log), ("SWITCH", switch), ("TIMER", timer)] {
+        for (index, (spec, target)) in CHECKS.iter().zip(targets).enumerate() {
+            let key = spec.selector;
+            ensure!(
+                seen_classes.insert(target.class)
+                    && seen_methods.insert(target.method)
+                    && key.len() == 1
+                    && key.as_bytes()[0].is_ascii_uppercase()
+                    && selectors.insert(key),
+                "Duplicate or invalid diagnostic target"
+            );
+            let stage = FIRST_CHECK + index as u32;
             writeln!(classes, "EXTERN boom_class{}:BYTE", target.class)?;
             writeln!(
-                classes,
-                "BOOM_{binding}_CLASS TEXTEQU <boom_class{}>",
+                routes,
+                " cmp al,'{key}'\n jne next_check_{key}\n mov DWORD PTR [receipt+8],{stage}\n lea rcx,boom_class{}\n jmp check_initializer\nnext_check_{key}:",
                 target.class
             )?;
         }
     }
     let mut body = ENTRY
         .replace("@EARLY_CLASSES@", &classes)
+        .replace("@INIT_ROUTES@", &routes)
         .replace("@EARLY_INIT@", &init)
         .replace("@STRINGS@", &strings)
         .replace(
@@ -610,9 +618,15 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
         error,
     ] = words;
     let label = match state {
-        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16 | 19..=21) => "unopened",
-        1 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 1 | 4 | 5) => "open",
-        2 if matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=13) => {
+        0 if words == [0; 16] && !matches!(stage, 1..=5 | 16 | FIRST_CHECK..=LAST_CHECK) => {
+            "unopened"
+        }
+        1 if matches!(stage, 1..=5 | FIRST_CHECK..=LAST_CHECK) && matches!(cleanup, 1 | 4 | 5) => {
+            "open"
+        }
+        2 if matches!(stage, 1..=5 | FIRST_CHECK..=LAST_CHECK)
+            && matches!(cleanup, 0 | 2 | 3 | 4 | 7..=13) =>
+        {
             ensure!(
                 [entered, exits, exited, joined]
                     .iter()
@@ -625,7 +639,9 @@ fn decode_workers(words: [u32; 16], stage: u32, cleanup: u32) -> Result<Workers>
             "closed"
         }
         3 if error != 0
-            && (stage == 16 || matches!(stage, 1..=5 | 19..=21) && matches!(cleanup, 4 | 6)) =>
+            && (stage == 16
+                || matches!(stage, 1..=5 | FIRST_CHECK..=LAST_CHECK)
+                    && matches!(cleanup, 4 | 6)) =>
         {
             "failed"
         }
@@ -710,12 +726,8 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
         "module_image"
     } else if stage == 18 {
         "native_memory"
-    } else if stage == 19 {
-        LOGGING
-    } else if stage == 20 {
-        SWITCH
-    } else if stage == 21 {
-        TIMER
+    } else if (FIRST_CHECK..=LAST_CHECK).contains(&stage) {
+        CHECKS[(stage - FIRST_CHECK) as usize].name
     } else if stage >= 6 {
         *super::client_lookup::EARLY
             .get((stage - 6) as usize)
@@ -761,7 +773,7 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
     // bit cannot mask worker, file, memory or module shutdown failures.
     let owners = cleanup & !16;
     let started = match stage {
-        1..=5 | 16 | 19..=21 => 3,
+        1..=5 | 16 | FIRST_CHECK..=LAST_CHECK => 3,
         15 => 1,
         _ => 0,
     };
@@ -770,7 +782,9 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
             && match owners {
                 0 | 7 => matches!(lifecycle, 0 | 9 | 15),
                 8 | 9 => !matches!(stage, 0 | 17) && matches!(lifecycle, 0 | 9 | 15),
-                10..=13 => matches!(stage, 1..=16 | 19..=21) && matches!(lifecycle, 0 | 9 | 15),
+                10..=13 =>
+                    matches!(stage, 1..=16 | FIRST_CHECK..=LAST_CHECK)
+                        && matches!(lifecycle, 0 | 9 | 15),
                 1 => matches!(lifecycle, 1 | 3),
                 2 => lifecycle == 3,
                 3 => matches!(lifecycle, 1 | 7),
@@ -791,7 +805,11 @@ fn decode(data: &[u8], exit: i32, missing: &[String]) -> Result<Stop> {
                 88 => stage == 0 || stage == 4 || stage >= 6,
                 89 => stage == 5 && kind == 0 && pending == 0 && cleanup == 0,
                 90 => stage == 2 && phase2 != 0 && kind == 0 && pending == 0,
-                91 => matches!(stage, 19..=21) && kind == 0 && pending == 0 && cleanup == 0,
+                91 =>
+                    matches!(stage, FIRST_CHECK..=LAST_CHECK)
+                        && kind == 0
+                        && pending == 0
+                        && cleanup == 0,
                 _ => false,
             },
         "Inconsistent startup diagnostic"
@@ -936,12 +954,12 @@ fn can_capture(stop: &Stop, plan: &super::client_hidden::Plan, trailer: &[u8]) -
 
 fn validate_route(selector: &str, stop: &Stop) -> Result<()> {
     ensure!(
-        match selector {
-            "M" => !matches!(stop.stage, LOGGING | SWITCH | TIMER) && stop.exit != 91,
-            "L" => stop.stage == LOGGING,
-            "S" => stop.stage == SWITCH,
-            "T" => stop.stage == TIMER,
-            _ => false,
+        if selector == "M" {
+            stop.exit != 91 && !CHECKS.iter().any(|c| c.name == stop.stage)
+        } else {
+            CHECKS
+                .iter()
+                .any(|c| c.selector == selector && c.name == stop.stage)
         },
         "Inconsistent client diagnostic entry"
     );
@@ -956,7 +974,7 @@ const TIMER_REPLAYS: usize = 9;
 const TIMER_REPEATS: usize = 3;
 
 fn initializer_checks(
-    targets: [Initializer; 3],
+    targets: Initializers,
     rebuild: bool,
     pending: &mut client_hidden::Pending,
     plan: &client_hidden::Plan,
@@ -993,16 +1011,21 @@ fn initializer_checks(
                 .and_then(method_id)
                 .is_some_and(|id| id != plan.native.1 && id != plan.proxies.native.1)
             && observation.initialized_form(plan);
-        Ok((record, observation, alternate))
+        Ok((record, observation, alternate, result.exit == 91))
     };
-    let [log, switch, timer] = targets;
-    let mut primary = Vec::with_capacity(3);
+    let mut primary = Vec::with_capacity(targets.len());
     let mut replays = Vec::new();
-    for (selector, target) in [("L", log), ("S", switch), ("T", timer)] {
-        let (record, first, alternate) = check(selector, target, pending)?;
+    for (spec, target) in CHECKS.iter().zip(targets) {
+        let selector = spec.selector;
+        let (record, first, alternate, complete) = check(selector, target, pending)?;
         primary.push(record);
-        if selector != "T" || !rebuild || !(first.queued || alternate) {
+        if selector != "T" || complete {
             continue;
+        }
+        // The later owners share generated forms with one another. Probe
+        // them only after a clean primary timer run in this image.
+        if !rebuild || !(first.queued || alternate) {
+            break;
         }
         let forms =
             first.proxy.is_none() && first.lookup_class.is_none() && first.species.is_none();
@@ -1012,7 +1035,7 @@ fn initializer_checks(
             if !pending.has_capacity(plan) {
                 break;
             }
-            let (record, next, alternate) = check(selector, target, pending)?;
+            let (record, next, alternate, _) = check(selector, target, pending)?;
             replays.push(record);
             if next.queued {
                 // Only plain method-handle forms are independent of proxy
@@ -1040,6 +1063,7 @@ fn initializer_checks(
                 break;
             }
         }
+        break;
     }
     Ok((primary, replays))
 }
@@ -1412,7 +1436,21 @@ mod tests {
         let timer = decode(&wire, 91, &[])?;
         validate_route("T", &timer)?;
         assert!(validate_route("M", &timer).is_err() && validate_route("L", &timer).is_err());
-        wire[8] = 22;
+        for (stage, selector, owner) in [(22, "G", "gvq"), (23, "A", "ab")] {
+            wire[8] = stage;
+            let extra = decode(&wire, 91, &[])?;
+            assert_eq!(extra.stage, owner);
+            validate_route(selector, &extra)?;
+            for wrong in ["M", "T", "S", "L", "G", "A", "X"] {
+                if wrong != selector {
+                    assert!(validate_route(wrong, &extra).is_err());
+                }
+            }
+            wire[12] = 89;
+            assert!(decode(&wire, 89, &[]).is_err());
+            wire[12] = 91;
+        }
+        wire[8] = (LAST_CHECK + 1) as u8;
         assert!(decode(&wire, 91, &[]).is_err());
         wire[8] = 5;
         assert!(decode(&wire, 91, &[]).is_err());
@@ -1436,23 +1474,16 @@ mod tests {
     fn isolated_initializers_link_only_the_verified_class_records() -> Result<()> {
         use super::super::client_entry::Initializer;
         let mut inputs = entry_fixture();
-        inputs.initializers = Some([
-            Initializer {
-                class: 120,
-                method: 14,
-            },
-            Initializer {
-                class: 121,
-                method: 15,
-            },
-            Initializer {
-                class: 122,
-                method: 16,
-            },
-        ]);
+        inputs.initializers = Some(std::array::from_fn(|i| Initializer {
+            class: 120 + i,
+            method: 14 + i,
+        }));
         let body = source(&inputs, &[], &["1.21.1".into()], 512)?;
         let dir = tempfile::tempdir()?;
         assemble_entry(dir.path(), &inputs, &body, &[])?;
+        inputs.initializers.as_mut().unwrap()[4].method = 14;
+        assert!(source(&inputs, &[], &["1.21.1".into()], 512).is_err());
+        inputs.initializers.as_mut().unwrap()[4].method = 18;
         inputs.initializers.as_mut().unwrap()[1].class = 120;
         assert!(source(&inputs, &[], &["1.21.1".into()], 512).is_err());
         Ok(())
@@ -1660,7 +1691,7 @@ mod tests {
         let targets = [Initializer {
             class: 10,
             method: 20,
-        }; 3];
+        }; CHECKS.len()];
         let (checks, replays) = initializer_checks(
             targets,
             rebuild,
@@ -1673,9 +1704,13 @@ mod tests {
                     "L" => 19,
                     "S" => 20,
                     "T" => 21,
+                    "G" => 22,
+                    "A" => 23,
                     _ => unreachable!(),
                 };
-                let request = if stage == 21 {
+                let request = if stage > 21 {
+                    script.next().copied().unwrap_or(b'-')
+                } else if stage == 21 {
                     *script.next().expect("unexpected timer replay")
                 } else {
                     b'-'
@@ -1737,13 +1772,39 @@ mod tests {
                 Ok((stop, bytes))
             },
         )?;
-        assert_eq!(routes, format!("LS{}", "T".repeat(requests.len())));
-        assert_eq!(checks.len(), 3);
+        if requests.first() == Some(&b'-') {
+            assert_eq!(routes, "LSTGA");
+            assert_eq!(checks.len(), 5);
+        } else {
+            assert_eq!(routes, format!("LS{}", "T".repeat(requests.len())));
+            assert_eq!(checks.len(), 3);
+        }
+        assert!(script.next().is_none());
         let added = pending.publish(&sources)?;
         let mut next = client_hidden::Sources::read(dir.path(), &identity)?.fingerprints();
         let next = next.split_off(plan.forms.len());
         assert_eq!(added, next.len());
         Ok((checks, replays, next))
+    }
+
+    #[test]
+    fn later_initializers_share_only_validated_definitions_after_timer_success() -> Result<()> {
+        let (samples, extra, forms) = replay_case(true, b"-HH")?;
+        assert!(extra.is_empty());
+        assert_eq!(forms.len(), 1);
+        for (i, name) in [(3, "gvq"), (4, "ab")] {
+            assert_eq!(samples[i]["stop"]["stage"], name);
+            assert_eq!(samples[i]["isolated"], true);
+            assert_eq!(samples[i]["main_invoked"], false);
+            assert_eq!(samples[i]["hidden_forms"]["requested"], json!(forms[0]));
+            assert_eq!(samples[i]["hidden_forms"]["queued"], i == 3);
+        }
+        let (_, extra, distinct) = replay_case(false, b"-12")?;
+        assert!(extra.is_empty());
+        assert_eq!(distinct.len(), 2);
+        assert_ne!(distinct[0], distinct[1]);
+        assert!(replay_case(true, b"-HX").is_err());
+        Ok(())
     }
 
     #[test]
@@ -1788,7 +1849,7 @@ mod tests {
             for sample in extra {
                 assert_eq!(sample["isolated"], true);
                 assert_eq!(sample["main_invoked"], false);
-                assert_eq!(sample["stop"]["stage"], TIMER);
+                assert_eq!(sample["stop"]["stage"], "gvu");
             }
         }
         Ok(())
