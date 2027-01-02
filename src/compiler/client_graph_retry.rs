@@ -2,7 +2,7 @@
 //! The first translation and its graph digest must come from this process.
 //! We still recompute the frontier, dispatch, metadata and link for this pass.
 use super::*;
-use crate::compiler::client_hidden::Plan;
+use crate::compiler::{client_hidden::Plan, client_species};
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,6 +11,7 @@ pub(super) struct Scope {
     layout: String,
     first_hidden: usize,
     forms: Vec<FileDigest>,
+    species: Vec<(usize, String)>,
 }
 
 impl Scope {
@@ -23,6 +24,20 @@ impl Scope {
                 && catalog.methods == plan.end()?
                 && universe.arrays.len() >= slots,
             "Invalid retry type range"
+        );
+        let species = catalog.nodes[plan.base..]
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.origin.source_id == client_species::SOURCE)
+            .map(|(slot, node)| (slot, node.key.name.clone()))
+            .collect::<Vec<_>>();
+        ensure!(
+            species.iter().map(|(i, name)| (i, name)).eq(plan
+                .species
+                .entries
+                .iter()
+                .map(|(i, entry)| (i, &entry.name))),
+            "Different bound species in retry catalog"
         );
         // Only hidden definitions and their reserved arrays can grow. Include
         // every ordinary array, nominal method number and field layout. This
@@ -54,6 +69,7 @@ impl Scope {
             layout,
             first_hidden: plan.base,
             forms: plan.forms.clone(),
+            species,
         })
     }
 
@@ -63,6 +79,30 @@ impl Scope {
             && self.first_hidden == prior.first_hidden
             && self.forms.len() > prior.forms.len()
             && self.forms.starts_with(&prior.forms)
+            && self
+                .species
+                .iter()
+                .take_while(|(i, _)| *i < prior.forms.len())
+                .eq(&prior.species)
+    }
+
+    // The JDK itself defines many BoundMethodHandle$Species_* classes.
+    // Only names installed in the generated suffix can change resolution.
+    // Search the entire current set on each pass, including older names.
+    // A full name anywhere in the bytes conservatively rejects the class.
+    fn mentions_hidden(&self, data: &[u8]) -> bool {
+        const MARKER: &[u8] = b"$$BoomHidden";
+        let prefix = client_species::PREFIX.as_bytes();
+        data.windows(MARKER.len()).any(|s| s == MARKER)
+            || data.windows(b"jdk/proxy".len()).any(|s| s == b"jdk/proxy")
+            || (!self.species.is_empty()
+                && data.windows(prefix.len()).enumerate().any(|(at, part)| {
+                    part == prefix
+                        && self
+                            .species
+                            .iter()
+                            .any(|(_, name)| data[at..].starts_with(name.as_bytes()))
+                }))
     }
 }
 
@@ -126,17 +166,6 @@ impl Replay {
             return Self::index(graph.waves);
         }
         Ok(Self::default())
-    }
-
-    // Never make a previously unresolved symbolic name resolve to one of
-    // our private hidden aliases by skipping operand verification.
-    fn mentions_hidden(data: &[u8]) -> bool {
-        const MARKER: &[u8] = b"$$BoomHidden";
-        data.windows(MARKER.len()).any(|s| s == MARKER)
-            || data.windows(b"jdk/proxy".len()).any(|s| s == b"jdk/proxy")
-            || data
-                .windows(crate::compiler::client_species::PREFIX.len())
-                .any(|s| s == crate::compiler::client_species::PREFIX.as_bytes())
     }
 
     fn matches(wave: &Wave, needed: &Ids, base: usize, first: usize, prior: &RetryPacks) -> bool {
@@ -259,15 +288,13 @@ impl Replay {
             if !self.reusable_source(item.class_id, || {
                 if let Some(g) = session.lambdas.generated(item.class_id) {
                     ensure!(g.ir.origin == node.origin, "Different retry lambda origin");
-                    Ok(Self::mentions_hidden(&g.raw.pool_bytes))
+                    Ok(scope.mentions_hidden(&g.raw.pool_bytes))
                 } else {
                     ensure!(
                         node.origin.generated.is_none(),
                         "Unexpected generated retry source"
                     );
-                    Ok(Self::mentions_hidden(
-                        &session.original_bytes(&node.origin, archives)?,
-                    ))
+                    Ok(scope.mentions_hidden(&session.original_bytes(&node.origin, archives)?))
                 }
             })? {
                 return Ok(None);
@@ -334,6 +361,7 @@ mod tests {
             layout: "ordinary layout".into(),
             first_hidden: 20,
             forms: vec![files::digest_bytes(b"form1")],
+            species: Vec::new(),
         }
     }
 
@@ -403,15 +431,62 @@ mod tests {
     #[test]
     fn alias_lookups_must_be_retranslated() {
         use crate::compiler::{client_hidden, client_injected};
+        let mut current = scope();
+        current
+            .species
+            .push((0, format!("{}LI", client_species::PREFIX)));
         for alias in [
+            "jdk/proxy1/$Proxy0".to_string(),
             client_hidden::alias(2),
             format!("{}LI", crate::compiler::client_species::PREFIX),
             client_injected::alias("p/Host", 7),
             crate::compiler::client_service_lambda::alias("p/Host", 8),
         ] {
-            assert!(Replay::mentions_hidden(format!("([L{alias};)V").as_bytes()));
+            assert!(current.mentions_hidden(format!("([L{alias};)V").as_bytes()));
         }
-        assert!(!Replay::mentions_hidden(b"java/lang/invoke/LambdaForm$MH"));
+        assert!(!current.mentions_hidden(b"java/lang/invoke/LambdaForm$MH"));
+    }
+
+    #[test]
+    fn only_installed_species_invalidate_an_ordinary_source() -> Result<()> {
+        let prefix = client_species::PREFIX;
+        let old = scope();
+        let mut next = extension();
+        let alias = format!("{prefix}LI");
+        let refs = format!("([L{prefix}L;L{prefix}LL;)L{alias};");
+        let mut replay = Replay::default();
+        assert!(replay.reusable_source(4, || Ok(old.mentions_hidden(refs.as_bytes())))?);
+        next.species.push((1, alias.clone()));
+        assert!(next.extends(&old));
+        for original in ["D", "DL", "I", "IL", "L", "LJ", "LL", "LLLL"] {
+            assert!(!next.mentions_hidden(format!("[L{prefix}{original};").as_bytes()));
+        }
+        // Each replay starts with an empty class-check cache, so a name
+        // that just became resolvable must trigger fresh operand checks.
+        let mut retry = Replay::default();
+        assert!(!retry.reusable_source(4, || Ok(next.mentions_hidden(refs.as_bytes())))?);
+        assert_eq!(retry.checked_classes(), 0);
+        assert!(next.mentions_hidden(alias.as_bytes()));
+        assert!(next.mentions_hidden(format!("{alias}J").as_bytes()));
+        Ok(())
+    }
+
+    #[test]
+    fn species_names_are_pinned_to_their_original_slots_across_retries() {
+        let mut prev = scope();
+        let mut next = extension();
+        let earlier = format!("{}LI", client_species::PREFIX);
+        let later = format!("{}IF", client_species::PREFIX);
+        prev.species.push((0, earlier.clone()));
+        next.species.push((1, later.clone()));
+        assert!(!next.extends(&prev));
+        next.species.insert(0, (0, earlier.clone()));
+        assert!(next.extends(&prev));
+        assert!(next.mentions_hidden(earlier.as_bytes()));
+        assert!(next.mentions_hidden(later.as_bytes()));
+        next.species[0].1.push('L');
+        assert!(!next.extends(&prev));
+        assert!(!next.extends(&scope()));
     }
 
     #[test]
@@ -484,9 +559,9 @@ mod tests {
     fn rejected_source_is_not_treated_as_checked_in_a_later_wave() -> Result<()> {
         let mut replay = Replay::default();
         for _ in 0..2 {
-            assert!(!replay.reusable_source(4, || Ok(Replay::mentions_hidden(
-                crate::compiler::client_hidden::alias(2).as_bytes()
-            )))?);
+            assert!(!replay.reusable_source(4, || Ok(
+                scope().mentions_hidden(crate::compiler::client_hidden::alias(2).as_bytes())
+            ))?);
         }
         assert!(
             replay
