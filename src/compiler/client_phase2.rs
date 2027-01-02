@@ -506,7 +506,7 @@ pub(super) fn build(
             _ if m.class_id == mirrors.source_shape.module_type => modules::DEFINITIONS,
             _ => anyhow::bail!("Unexpected module bootstrap method"),
         };
-        body.push_str(&batch_frames::native_adapter(
+        body.push_str(&batch_frames::client_native_adapter(
             m.method,
             m.class_id,
             pool,
@@ -623,6 +623,7 @@ pub(super) fn verify(
         "boom_java_class_bootstrap_pool".into(),
         format!("boom_s{boot}_{boot_field}"),
         "boom_trace_pool".into(),
+        "boom_java_check_deep_stack".into(),
         "boom_java_class_pool".into(),
     ] {
         ensure!(

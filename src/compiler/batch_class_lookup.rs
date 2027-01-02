@@ -430,6 +430,7 @@ fn build(
             "boom_java_class_lookup_pool",
             "boom_java_class_lookup",
             m.operation,
+            client,
         ));
     }
     let mut init = String::from(

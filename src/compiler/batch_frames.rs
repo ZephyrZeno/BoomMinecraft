@@ -179,17 +179,49 @@ pub(super) fn source_methods(catalog: &Catalog) -> Result<Vec<Method>> {
         assembly_unit: 1,
     }])
 }
-pub(super) fn native_adapter(
+pub(super) fn client_native_adapter(
     id: usize,
     class: usize,
     pool: &str,
     service: &str,
     op: u32,
 ) -> String {
+    native_adapter(id, class, pool, service, op, true)
+}
+
+pub(super) fn native_adapter(
+    id: usize,
+    class: usize,
+    pool: &str,
+    service: &str,
+    op: u32,
+    client: bool,
+) -> String {
+    let guard = if client {
+        super::numeric::client_depth_check(&format!("boom_m{id}_limit"))
+    } else {
+        format!(" cmp DWORD PTR [rcx+12],128\n jae boom_m{id}_limit")
+    };
     format!(
-        ".code\nboom_m{id} PROC FRAME\n sub rsp,120\n .allocstack 120\n .endprolog\n mov QWORD PTR [rsp+32],rcx\n mov QWORD PTR [rsp+40],rdx\n test rcx,rcx\n jz boom_m{id}_zero\n cmp DWORD PTR [rcx],0\n jne boom_m{id}_zero\n lea rcx,boom_class{class}\n mov rdx,QWORD PTR [rsp+32]\n call boom_class_ensure32\n test eax,eax\n jnz boom_m{id}_zero\n mov rcx,QWORD PTR [rsp+32]\n cmp DWORD PTR [rcx+12],128\n jae boom_m{id}_limit\n inc DWORD PTR [rcx+12]\n mov QWORD PTR [rsp+56],0\n lea rcx,boom_trace_pool\n lea rdx,[rsp+56]\n lea r8,boom_trace_method{id}\n mov r9,QWORD PTR [rsp+32]\n call boom_trace_enter\n test eax,eax\n jnz boom_m{id}_entered_error\n mov rcx,QWORD PTR [rsp+32]\n mov rdx,QWORD PTR [rsp+40]\n call boom_m{id}_native\n jmp boom_m{id}_leave\nboom_m{id}_entered_error:\n xor eax,eax\nboom_m{id}_leave:\n mov QWORD PTR [rsp+48],rax\n lea rcx,boom_trace_pool\n lea rdx,[rsp+56]\n mov r8,QWORD PTR [rsp+32]\n call boom_trace_leave\n mov rcx,QWORD PTR [rsp+32]\n dec DWORD PTR [rcx+12]\n cmp DWORD PTR [rcx],0\n jne boom_m{id}_zero\n mov rax,QWORD PTR [rsp+48]\n add rsp,120\n ret\nboom_m{id}_limit:\n mov DWORD PTR [rcx],10\nboom_m{id}_zero:\n xor eax,eax\n add rsp,120\n ret\nboom_m{id} ENDP\nboom_m{id}_native PROC\n lea r8,{pool}\n mov r9d,{op}\n jmp {service}\nboom_m{id}_native ENDP\n"
+        ".code\nboom_m{id} PROC FRAME\n sub rsp,120\n .allocstack 120\n .endprolog\n mov QWORD PTR [rsp+32],rcx\n mov QWORD PTR [rsp+40],rdx\n test rcx,rcx\n jz boom_m{id}_zero\n cmp DWORD PTR [rcx],0\n jne boom_m{id}_zero\n lea rcx,boom_class{class}\n mov rdx,QWORD PTR [rsp+32]\n call boom_class_ensure32\n test eax,eax\n jnz boom_m{id}_zero\n mov rcx,QWORD PTR [rsp+32]\n{guard}\n inc DWORD PTR [rcx+12]\n mov QWORD PTR [rsp+56],0\n lea rcx,boom_trace_pool\n lea rdx,[rsp+56]\n lea r8,boom_trace_method{id}\n mov r9,QWORD PTR [rsp+32]\n call boom_trace_enter\n test eax,eax\n jnz boom_m{id}_entered_error\n mov rcx,QWORD PTR [rsp+32]\n mov rdx,QWORD PTR [rsp+40]\n call boom_m{id}_native\n jmp boom_m{id}_leave\nboom_m{id}_entered_error:\n xor eax,eax\nboom_m{id}_leave:\n mov QWORD PTR [rsp+48],rax\n lea rcx,boom_trace_pool\n lea rdx,[rsp+56]\n mov r8,QWORD PTR [rsp+32]\n call boom_trace_leave\n mov rcx,QWORD PTR [rsp+32]\n dec DWORD PTR [rcx+12]\n cmp DWORD PTR [rcx],0\n jne boom_m{id}_zero\n mov rax,QWORD PTR [rsp+48]\n add rsp,120\n ret\nboom_m{id}_limit:\n mov DWORD PTR [rcx],10\nboom_m{id}_zero:\n xor eax,eax\n add rsp,120\n ret\nboom_m{id} ENDP\nboom_m{id}_native PROC\n lea r8,{pool}\n mov r9d,{op}\n jmp {service}\nboom_m{id}_native ENDP\n"
     )
 }
+#[cfg(test)]
+#[test]
+fn traced_native_adapters_keep_their_original_depth_failure_path() {
+    let client = client_native_adapter(77, 2, "pool", "service", 1);
+    let fixed = native_adapter(77, 2, "pool", "service", 1, false);
+    assert!(client.contains("call boom_java_check_deep_stack\n    jc boom_m77_limit\nboom_m77_limit_ready:\n inc DWORD PTR [rcx+12]"));
+    assert!(
+        fixed.contains("cmp DWORD PTR [rcx+12],128\n jae boom_m77_limit\n inc DWORD PTR [rcx+12]")
+    );
+    assert!(!fixed.contains("boom_java_check_deep_stack"));
+    assert_eq!(
+        client.split_once(" inc DWORD PTR [rcx+12]").unwrap().1,
+        fixed.split_once(" inc DWORD PTR [rcx+12]").unwrap().1
+    );
+}
+
 #[derive(Serialize)]
 pub struct Summary {
     pub abi: u32,
@@ -244,7 +276,11 @@ pub(super) fn pool(methods: &[FrameMethod]) -> Result<String> {
     Ok(body)
 }
 
-pub(super) fn caller_module(methods: &[FrameMethod], caller: &Method) -> Result<String> {
+pub(super) fn caller_module(
+    methods: &[FrameMethod],
+    caller: &Method,
+    client: bool,
+) -> Result<String> {
     let source = methods
         .iter()
         .find(|m| m.id == caller.method)
@@ -263,6 +299,7 @@ pub(super) fn caller_module(methods: &[FrameMethod], caller: &Method) -> Result<
         "boom_java_caller_pool",
         "boom_java_caller",
         0,
+        client,
     ));
     Ok(caller_body)
 }
@@ -300,7 +337,7 @@ pub(super) fn generate(
     let natives = source_methods(catalog)?;
     let caller = &natives[0];
     let body = pool(&methods)?;
-    let caller_body = caller_module(&methods, caller)?;
+    let caller_body = caller_module(&methods, caller, false)?;
     let directory = output.join("frames");
     fs::create_dir_all(&directory)?;
     let symbols = Symbols::new()?;

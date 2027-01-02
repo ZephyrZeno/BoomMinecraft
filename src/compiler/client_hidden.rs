@@ -882,6 +882,7 @@ impl Plan {
             refs.extend([
                 "boom_java_class_load".to_owned(),
                 "boom_trace_enter".to_owned(),
+                "boom_java_check_deep_stack".to_owned(),
             ]);
             if self.forms.len() > self.proxies.entries.len() {
                 refs.extend([
@@ -920,6 +921,7 @@ impl Plan {
                 "boom_java_class_typeid"
                     | "boom_java_class_load"
                     | "boom_trace_enter"
+                    | "boom_java_check_deep_stack"
                     | "boom_module_definitions_is_exported"
             ) || name == injected::DOMAIN
                 || name.starts_with("boom_field_map")

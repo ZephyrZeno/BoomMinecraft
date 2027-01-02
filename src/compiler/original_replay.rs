@@ -202,6 +202,7 @@ pub struct ReplaySession<'a> {
     symbols: Symbols,
     base: jdk_classes::ClassInputs,
     started: bool,
+    client: bool,
     pub(super) lambdas: super::client_lambdas::Pool,
     forms: std::collections::BTreeMap<usize, (Class, ClassFile)>,
 }
@@ -294,6 +295,7 @@ impl<'a> ReplaySession<'a> {
             symbols,
             base,
             started: false,
+            client,
             lambdas: super::client_lambdas::Pool::default(),
             forms: Default::default(),
         };
@@ -467,6 +469,7 @@ impl<'a> ReplaySession<'a> {
             index,
         )
         .with_hierarchy_replay();
+        env.client_stack_budget = self.client;
         if let Some(g) = self.lambdas.generated(class.class_id)
             && class.methods[index].id == g.entry.sam
         {

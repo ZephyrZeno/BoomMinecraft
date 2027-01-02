@@ -476,7 +476,12 @@ hf_report_size:
 IF @HF_COUNT@ GT 0
 hf_claim:
  cmp DWORD PTR [rbx+12],128
+ jb hf_depth_ready
+ cmp DWORD PTR [rbx+12],256
  jae hf_limit
+ call boom_java_check_deep_stack
+ jc hf_limit
+hf_depth_ready:
  mov eax,DWORD PTR [r15+44]
  mov ecx,DWORD PTR [r15+52]
  lea r10,hf_report

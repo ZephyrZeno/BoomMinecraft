@@ -477,6 +477,13 @@ impl Services {
         for folder in keys {
             let group = &self.groups[folder];
             let (index, defs, refs) = group.objects(&dir.join(folder), "index.zip", link)?;
+            if refs.contains("boom_trace_enter") {
+                ensure!(
+                    refs.contains("boom_java_check_deep_stack")
+                        && link.defines("boom_java_check_deep_stack"),
+                    "Missing Java stack budget for {folder}"
+                );
+            }
             if folder == client_arrays::GROUP {
                 client_arrays::verify(link, &defs, &refs, &headers, group.unit_count())?;
             }

@@ -185,7 +185,7 @@ pub(super) fn source(
     out.push_str(&kernel);
     out.push('\n');
     for m in methods {
-        out.push_str(&batch_frames::native_adapter(
+        out.push_str(&batch_frames::client_native_adapter(
             m.method,
             m.class_id,
             POOL,

@@ -137,6 +137,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
                 | "__imp_CreateFileW"
                 | super::client_process::SEED_IMPORT
                 | "GetCurrentThreadId"
+                | "GetCurrentThreadStackLimits"
         ) || super::client_winpaths::IMPORTS.contains(&name.as_str())
             || super::client_process::ENV_IMPORTS.contains(&name.as_str())
             || super::client_process::ZONE_IMPORTS.contains(&name.as_str())

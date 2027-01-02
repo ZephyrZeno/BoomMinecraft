@@ -556,6 +556,7 @@ impl Manifest {
             "boom_java_properties_string_pool",
             "boom_batch_class_descriptors",
             "boom_default_mxcsr",
+            "boom_java_check_deep_stack",
         ] {
             ensure!(link.defines(name), "Missing client metadata export {name}");
         }
@@ -1035,16 +1036,15 @@ pub(super) fn build(
         &symbols,
         &frame_dir.join("0001.asm"),
         1,
-        &batch_frames::caller_module(&methods, caller)?,
+        &batch_frames::caller_module(&methods, caller, true)?,
         false,
     )?;
-    let kernel = write_unit(
-        &symbols,
-        &frame_dir.join("0002.asm"),
-        2,
-        &numeric::shared_numeric_module(),
-        false,
-    )?;
+    let mut helpers = numeric::shared_numeric_module();
+    helpers.push('\n');
+    helpers.push_str(include_str!(
+        "../../native/kernels/java_stack_budget.asm.inc"
+    ));
+    let kernel = write_unit(&symbols, &frame_dir.join("0002.asm"), 2, &helpers, false)?;
     let frames = assembly.assemble(&frame_dir, index, vec![pool, caller_unit, kernel])?;
     let mut report = Manifest {
         key: key.to_string(),

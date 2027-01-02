@@ -564,7 +564,7 @@ mod tests {
             [44, 45, 46],
             &[47, 48, 49, 50],
         )?);
-        body.push_str(&super::super::batch_frames::native_adapter(
+        body.push_str(&super::super::batch_frames::client_native_adapter(
             80,
             4,
             "boom_provider_access_pool",

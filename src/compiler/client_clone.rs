@@ -50,7 +50,7 @@ pub(super) fn build(c: &Catalog, assembly: &mut AssemblyPass<'_>) -> Result<Grou
             .replace("PUBLIC boom_object_clone_service", ""),
     );
     body.push('\n');
-    body.push_str(&batch_frames::native_adapter(
+    body.push_str(&batch_frames::client_native_adapter(
         m.method,
         m.class_id,
         POOL,
@@ -98,6 +98,7 @@ pub(super) fn verify(
         "boom_java_class_pool".into(),
         "boom_runtime_type_map".into(),
         "boom_trace_pool".into(),
+        "boom_java_check_deep_stack".into(),
         "boom_heap_ptr".into(),
     ]);
     for method in [

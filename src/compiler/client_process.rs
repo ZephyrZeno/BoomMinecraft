@@ -1141,7 +1141,7 @@ pub(super) fn build(
             _ => inet::binding(owner, name)?,
         };
         let adapter = if traced(owner, name) {
-            super::batch_frames::native_adapter
+            super::batch_frames::client_native_adapter
         } else {
             native_adapter
         };
@@ -1339,7 +1339,7 @@ mod tests {
         );
         let mut source = String::new();
         kernels(&mut source);
-        source.push_str(&super::super::batch_frames::native_adapter(
+        source.push_str(&super::super::batch_frames::client_native_adapter(
             123,
             456,
             SEED_POOL,

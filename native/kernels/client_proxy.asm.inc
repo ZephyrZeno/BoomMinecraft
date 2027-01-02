@@ -351,7 +351,12 @@ pf_claim:
  test DWORD PTR [rax+24],2
  jnz pf_stop_here
  cmp DWORD PTR [rbx+12],128
+ jb pf_depth_ready
+ cmp DWORD PTR [rbx+12],256
  jae pf_limit
+ call boom_java_check_deep_stack
+ jc pf_limit
+pf_depth_ready:
  inc DWORD PTR [rbx+12]
  mov QWORD PTR [rsp+48],0
  lea rcx,boom_trace_pool

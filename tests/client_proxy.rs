@@ -17,7 +17,14 @@ fn proxy_definition_requires_live_identity_and_defers_initialization() -> Result
         .find("hf_define PROC")
         .context("missing hidden entry")?;
     let mut source = include_str!("fixtures/client_proxy.asm")
-        .replace("@CHECKS@", &helpers[first..end])
+        .replace(
+            "@CHECKS@",
+            &format!(
+                "{}\n{}",
+                include_str!("../native/kernels/java_stack_budget.asm.inc"),
+                &helpers[first..end]
+            ),
+        )
         .replace(
             "@KERNEL@",
             include_str!("../native/kernels/client_proxy.asm.inc"),

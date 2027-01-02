@@ -174,7 +174,7 @@ pub(super) fn build(
     );
     let mut data = Vec::new();
     for m in declarations(c)? {
-        body.push_str(&batch_frames::native_adapter(
+        body.push_str(&batch_frames::client_native_adapter(
             m.method,
             m.class_id,
             COMPONENTS,
@@ -211,6 +211,7 @@ pub(super) fn verify(
         "boom_java_class_pool".to_owned(),
         "boom_batch_type_descriptors".to_owned(),
         "boom_trace_pool".to_owned(),
+        "boom_java_check_deep_stack".to_owned(),
         format!("boom_t{}", owners[THROWABLE].class_id),
         format!("boom_class{}", owners[OWNER].class_id),
     ]);

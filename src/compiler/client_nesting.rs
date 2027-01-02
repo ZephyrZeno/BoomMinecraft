@@ -201,7 +201,7 @@ impl Plan {
             if name == NESTMATES.1 {
                 // This is a static Reflection native. Only its declaring class
                 // is initialized, never the classes represented by its arguments.
-                asm.push_str(&super::batch_frames::native_adapter(
+                asm.push_str(&super::batch_frames::client_native_adapter(
                     id,
                     m.class_id,
                     super::client_handles::HOLDERS,

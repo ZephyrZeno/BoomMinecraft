@@ -392,6 +392,7 @@ pub struct Environment<'a> {
     pub bindings: RefCell<Vec<Binding>>,
     pub deferred_types: RefCell<Vec<DeferredType>>,
     replay_hierarchy: bool,
+    pub(super) client_stack_budget: bool,
     lambda_target: Option<(usize, &'a super::classfile::MethodHandle)>,
     joins: RefCell<Vec<Vec<Type>>>,
 }
@@ -417,6 +418,7 @@ impl<'a> Environment<'a> {
             bindings: RefCell::new(vec![]),
             deferred_types: RefCell::new(vec![]),
             replay_hierarchy: false,
+            client_stack_budget: false,
             lambda_target: None,
             joins: RefCell::new(vec![]),
         }
@@ -1117,6 +1119,9 @@ impl StaticLinker for Environment<'_> {
     }
     fn runtime_stack_probe(&self) -> bool {
         true
+    }
+    fn client_stack_budget(&self) -> bool {
+        self.client_stack_budget
     }
     fn symbolic_reference(
         &self,

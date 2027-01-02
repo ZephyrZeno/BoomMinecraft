@@ -866,6 +866,9 @@ pub(super) trait StaticLinker {
     fn runtime_stack_probe(&self) -> bool {
         false
     }
+    fn client_stack_budget(&self) -> bool {
+        false
+    }
     fn string_case(&self, _: &ClassFile, _: u16) -> Result<()> {
         bail!("Unicode String comparison requires verified java.base and case tables")
     }
@@ -3852,6 +3855,15 @@ pub(super) fn prepare_symbolic_method(
         frames,
     })
 }
+// The common case is one depth comparison. Past that point check both
+// the logical frame bound and the remaining stack on the calling thread.
+// The assembly helper preserves Java arguments and returns denial in CF.
+pub(super) fn client_depth_check(limit: &str) -> String {
+    format!(
+        "    cmp DWORD PTR [rcx+12], 128\n    jb {limit}_ready\n    cmp DWORD PTR [rcx+12], 256\n    jae {limit}\n    call boom_java_check_deep_stack\n    jc {limit}\n{limit}_ready:"
+    )
+}
+
 fn emit_prepared_function(
     class: &ClassFile,
     method_index: usize,
@@ -3940,11 +3952,17 @@ fn emit_prepared_function(
         lines.push(format!("    mov QWORD PTR [rsp+{trace_base}], 0"));
         lines.push(format!("    mov QWORD PTR [rsp+{}], rdx", trace_base + 56));
     }
-    lines.extend([
-        "    cmp DWORD PTR [rcx+12], 128".into(),
-        format!("    jae {symbol}_stack_limit"),
-        "    inc DWORD PTR [rcx+12]".into(),
-    ]);
+    if links.is_some_and(|l| l.client_stack_budget()) {
+        ensure!(
+            context32 && traced,
+            "Deep Java calls need traced Context32 frames"
+        );
+        lines.push(client_depth_check(&format!("{symbol}_stack_limit")));
+    } else {
+        lines.push("    cmp DWORD PTR [rcx+12], 128".into());
+        lines.push(format!("    jae {symbol}_stack_limit"));
+    }
+    lines.push("    inc DWORD PTR [rcx+12]".into());
     if traced {
         lines.extend([
             "    lea rcx, boom_trace_pool".into(),
@@ -6706,6 +6724,65 @@ mod tests {
                 format!("{op} PTR [cell]")
             );
         }
+    }
+
+    #[test]
+    fn deep_budget_precedes_depth_and_trace_publication_in_client_methods() -> anyhow::Result<()> {
+        use super::*;
+        struct Links(bool, bool);
+        impl StaticLinker for Links {
+            fn resolve(&self, _: &ClassFile, _: u16) -> Result<(usize, Signature)> {
+                bail!("No call in fixture")
+            }
+            fn context_bytes(&self) -> usize {
+                32
+            }
+            fn runtime_frames(&self) -> bool {
+                self.0
+            }
+            fn client_stack_budget(&self) -> bool {
+                self.1
+            }
+        }
+        let bytes = super::super::symbolic::fixture(&[(5, 6, &[4, 0xac])]);
+        let class = ClassFile::parse(&bytes)?;
+        let code = class.methods[0].code.as_ref().unwrap();
+        let signature = Signature::parse("(I)I")?;
+        let instructions = vec![
+            Instruction {
+                pc: 0,
+                next: 1,
+                op: Op::Constant(Type::I32, 1),
+            },
+            Instruction {
+                pc: 1,
+                next: 2,
+                op: Op::Return(Type::I32),
+            },
+        ];
+        let frames = verify(&instructions, code, &signature)?;
+        let prepared = PreparedMethod {
+            signature,
+            instructions,
+            frames,
+        };
+        let emit = |links: &Links| emit_prepared_function(&class, 0, 19, Some(links), &prepared);
+        let (body, _) = emit(&Links(true, true))?;
+        assert!(body.contains("cmp DWORD PTR [rcx+12], 128\n    jb boom_m19_body_stack_limit_ready\n    cmp DWORD PTR [rcx+12], 256\n    jae boom_m19_body_stack_limit\n    call boom_java_check_deep_stack\n    jc boom_m19_body_stack_limit\nboom_m19_body_stack_limit_ready:\n    inc DWORD PTR [rcx+12]"));
+        assert!(
+            body.find("inc DWORD PTR [rcx+12]").unwrap()
+                < body.find("call boom_trace_enter").unwrap()
+        );
+        assert!(body.contains(
+            "mov DWORD PTR [r10], 10\n    mov DWORD PTR [r10+4], 0\n    mov DWORD PTR [r10+8], 19"
+        ));
+        assert!(
+            !emit(&Links(true, false))?
+                .0
+                .contains("boom_java_check_deep_stack")
+        );
+        assert!(emit(&Links(false, true)).is_err());
+        Ok(())
     }
 
     #[test]

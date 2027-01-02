@@ -994,6 +994,16 @@ JDK 的 `X500Name.asX500Principal` 通过反射调用包级构造方法 `X500Pri
 
 第 140 次注册进入 `Schema.registerEntities` 的递归调用。`HashMap.newNode` 调用节点构造方法时，[编译器生成的深度检查](../src/compiler/numeric.rs)在 128 层触发状态 10，其中 92 层为同一 `Schema.registerEntities` 方法。该路径由隔离诊断执行。打包版无账号入口仍因缺少 `accessToken` 停止。607 项单元测试、25 项 Windows x64 集成测试和五项隔离初始化检查通过。
 
+### 客户端深层 Java 调用的栈保护
+
+[编译器](../src/compiler/numeric.rs)在客户端方法、原生适配、隐藏类和代理的入口检查调用深度。前 128 层走快速路径。之后由[共享汇编函数](../native/kernels/java_stack_budget.asm.inc)读取当前 Windows 线程的实际栈界限。剩余空间不足 1 MiB、栈指针越界或已达 256 层时，沿原来的栈溢出路径退出。服务端脚本读取同一段汇编，生成内容与此前一致。
+
+重建后，509,905 个方法体和 183 个其他入口共用一份检查函数。对隔离链接的 Windows x64 映像逐处核对了分支目标和展开信息。609 项单元测试、25 项 Windows x64 集成测试及 24 项服务端栈保护检查通过。
+
+三次隔离执行中，主线程的 `DataFixerBuilder.addSchema` 成功返回次数从 139 增至 227，最深 235 层。`azx.a(Set)` 返回了 `CompletableFuture`。后台线程在数据修复器的类型重写过程中达到 256 层，调用 `Object.<init>` 时报告状态 10，关闭工作线程时记录清理错误 6。继续测试偏移 620 的调用时，JNA 创建临时目录还缺少 `WinNTFileSystem.createDirectory` 所需的原生方法 `boom_m40690`。
+
+打包版无账号启动通过五项隔离初始化检查。实际 `Main.main` 仍因缺少 `accessToken` 停止，两个工作线程正常退出。原版客户端静态覆盖 68,224 / 71,190 个带字节码的方法，加载运行时后剩余 2,178 个未解析符号，其中 122 个需要 Vulkan 适配。尚未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

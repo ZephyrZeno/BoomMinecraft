@@ -186,7 +186,7 @@ PUBLIC {POOL}
         }
     }
     for m in methods {
-        asm.push_str(&batch_frames::native_adapter(
+        asm.push_str(&batch_frames::client_native_adapter(
             m.method,
             m.class_id,
             POOL,
@@ -652,6 +652,7 @@ pub(super) fn verify(
         format!("boom_t{}", owners[THROWABLE].class_id),
         format!("boom_class{}", owners[OWNER].class_id),
         "boom_trace_pool".into(),
+        "boom_java_check_deep_stack".into(),
         "boom_heap_ptr".into(),
         "boom_java_class_pool".into(),
         "boom_runtime_type_map".into(),
@@ -1034,7 +1035,8 @@ mod tests {
             assert!(defs.contains(symbol), "missing native handler {symbol}");
         }
         assert!(
-            refs.contains("boom_client_method_pages")
+            refs.contains("boom_java_check_deep_stack")
+                && refs.contains("boom_client_method_pages")
                 && refs.contains("boom_client_ctor_ranges")
                 && refs.contains("boom_client_ctor_rows")
                 && refs.contains("boom_client_ctor_data")

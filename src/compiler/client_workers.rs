@@ -318,7 +318,7 @@ pub(super) fn build(
             "allocateInstance" => ("boom_provider_unsafe_class_init_pool", ALLOCATE),
             _ => anyhow::bail!("Unknown worker native"),
         };
-        body.push_str(&batch_frames::native_adapter(
+        body.push_str(&batch_frames::client_native_adapter(
             method.method,
             method.class_id,
             pool,

@@ -224,7 +224,7 @@ impl Summary {
                     && (m.class_id, m.method) == member(c, owner, name, desc, access)?,
                 "Wrong field native"
             );
-            src.push_str(&batch_frames::native_adapter(
+            src.push_str(&batch_frames::client_native_adapter(
                 m.method, m.class_id, POOL, SERVICE, op,
             ));
         }
