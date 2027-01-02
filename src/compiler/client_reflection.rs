@@ -749,7 +749,7 @@ pub(super) fn verify(
     defs: &BTreeSet<String>,
     refs: &BTreeSet<String>,
     group: &Group,
-    mxbean_getters: &BTreeMap<usize, client_invoke::Target>,
+    lookup: &super::client_lookup::Roots,
 ) -> Result<()> {
     let units = group.unit_count();
     ensure!(z.len() == 6, "Unexpected reflection index");
@@ -873,7 +873,22 @@ pub(super) fn verify(
     let mut last = None;
     let mut count = 0;
     let mut expected = BTreeSet::new();
+    let mut random = lookup.random_constructors.clone();
     client_calls::rows(z, "constructors.jsonl", |e: Entry| {
+        if let Some(&owner) = lookup.random_constructors.get(&e.method) {
+            ensure!(
+                random.remove(&e.method) == Some(e.class_id)
+                    && e.class_id == owner
+                    && e.callable
+                    && e.modifiers & 0x50f == 1
+                    && e.descriptor == super::client_lookup::RANDOM_CTOR
+                    && matches!(e.parameters.as_slice(), [id]
+                        if matches!(lookup.builtin_names.get(id),
+                            Some((0, name, _)) if name == "java.security.SecureRandomParameters")),
+                "Invalid SecureRandom constructor entry {}",
+                e.method
+            );
+        }
         let key = (e.class_id, e.slot);
         ensure!(
             e.class_id < h.classes
@@ -910,7 +925,8 @@ pub(super) fn verify(
         Ok(())
     })?;
     let mut last = None;
-    let mut remaining = mxbean_getters.clone();
+    ensure!(random.is_empty(), "Missing SecureRandom constructor entry");
+    let mut remaining = lookup.mxbean_getters.clone();
     let mut targets = 0;
     client_calls::rows(z, "invocations.jsonl", |t: client_invoke::Target| {
         let key = (t.class_id, t.slot);

@@ -17,6 +17,7 @@ use zip::ZipArchive;
 type Ids = BTreeSet<usize>;
 
 const VALUE_CONVERSIONS: &str = "sun/invoke/util/ValueConversions";
+pub(super) const RANDOM_CTOR: &str = "(Ljava/security/SecureRandomParameters;)V";
 
 // ValueConversions constructs the names passed to Lookup.findStatic at run
 // time. The wrapper suffix differs from the primitive name for int and char.
@@ -90,6 +91,7 @@ pub(super) struct Roots {
     pub mxbean_getters: BTreeMap<usize, client_invoke::Target>,
     pub value_conversions: Ids,
     pub certificate_extensions: Ids,
+    pub random_constructors: BTreeMap<usize, usize>,
     pub variable_methods: Ids,
     #[serde(
         serialize_with = "write_callbacks",
@@ -119,6 +121,7 @@ impl Default for Roots {
             mxbean_getters: BTreeMap::new(),
             value_conversions: Ids::new(),
             certificate_extensions: Ids::new(),
+            random_constructors: BTreeMap::new(),
             variable_methods: Ids::new(),
             callbacks: [0; client_process::CALLBACKS.len()],
         }
@@ -384,6 +387,7 @@ impl Roots {
                     continue;
                 }
                 beans.capture(&h)?;
+                result.capture_random_provider(&h)?;
                 client_process::capture(&h, &mut callbacks)?;
                 for m in &h.methods {
                     if super::client_signers::extension(&h, m) {
@@ -518,6 +522,40 @@ impl Roots {
         Ok(())
     }
 
+    // Provider.Service.newInstanceUtil resolves this public constructor by
+    // parameter type, even when the caller passes null. Keep provider choice
+    // and instantiation in the original JDK code.
+    fn capture_random_provider(&mut self, h: &Header) -> Result<()> {
+        if h.superclass != "java/security/SecureRandomSpi"
+            || h.origin.source_id != "jdk:java.base"
+            || h.origin.loader != "bootstrap"
+            || h.origin.generated.is_some()
+            || h.access & 0x601 != 1
+            || h.diagnostic.is_some()
+        {
+            return Ok(());
+        }
+        let mut ctors = h
+            .methods
+            .iter()
+            .filter(|m| m.name == "<init>" && m.descriptor == RANDOM_CTOR && m.access & 1 != 0);
+        if let Some(ctor) = ctors.next() {
+            ensure!(
+                ctors.next().is_none()
+                    && ctor.access & 0x50f == 1
+                    && ctor.code_sha256.is_some()
+                    && h.origin.binary_name == h.name.replace('/', ".")
+                    && self
+                        .random_constructors
+                        .insert(ctor.id, h.class_id)
+                        .is_none(),
+                "Invalid SecureRandom provider constructor for {}",
+                h.name
+            );
+        }
+        Ok(())
+    }
+
     fn enums(&mut self, owner: &str, methods: &[MethodHeader]) -> Result<()> {
         let descriptor = format!("()[L{owner};");
         for m in methods {
@@ -641,6 +679,14 @@ impl Roots {
         if needed.is_empty() {
             needed.extend(
                 self.mxbean_getters
+                    .keys()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
+        if needed.is_empty() {
+            needed.extend(
+                self.random_constructors
                     .keys()
                     .copied()
                     .filter(|id| seen.insert(*id)),
@@ -1215,6 +1261,61 @@ mod tests {
             assert!(roots.capture_conversions(&h).is_err());
             assert!(roots.value_conversions.is_empty());
         }
+    }
+
+    fn random_provider() -> Header {
+        let mut h = locale_header(8, "p/Provider", "java/security/SecureRandomSpi", false);
+        h.methods.push(method(81, "<init>", RANDOM_CTOR, 1));
+        h.methods.push(method(82, "<init>", "([B)V", 2));
+        h
+    }
+
+    #[test]
+    fn parameterized_random_constructor_is_a_lazy_verified_root() -> Result<()> {
+        let h = random_provider();
+        let mut roots = Roots::default();
+        roots.capture_random_provider(&h)?;
+        assert_eq!(roots.random_constructors, BTreeMap::from([(81, 8)]));
+        let loaded: Roots = serde_json::from_slice(&serde_json::to_vec(&roots)?)?;
+        let mut seen = Ids::from([0]);
+        let mut needed = Ids::from([42]);
+        loaded.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([42]));
+        needed.clear();
+        loaded.extend(&mut needed, &mut seen);
+        assert_eq!(needed, Ids::from([81]));
+        needed.clear();
+        loaded.extend(&mut needed, &mut seen);
+        assert!(needed.is_empty());
+        assert!(roots.capture_random_provider(&h).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn random_constructor_requires_bootstrap_spi_and_exact_public_signature() -> Result<()> {
+        let mut roots = Roots::default();
+        for change in [
+            (|h: &mut Header| h.origin.loader = "vanilla-application".into()) as fn(&mut Header),
+            |h| h.origin.source_id = "jdk:another.module".into(),
+            |h| h.superclass = "java/lang/Object".into(),
+            |h| h.access |= 0x400,
+            |h| h.access |= 0x200,
+            |h| h.methods[1].access = 4,
+            |h| h.methods[1].name = "create".into(),
+            |h| h.methods[1].descriptor = "(Ljava/lang/Object;)V".into(),
+        ] {
+            let mut h = random_provider();
+            change(&mut h);
+            roots.capture_random_provider(&h)?;
+        }
+        assert!(roots.random_constructors.is_empty());
+        let mut missing = random_provider();
+        missing.methods[1].code_sha256 = None;
+        assert!(roots.capture_random_provider(&missing).is_err());
+        let mut duplicate = random_provider();
+        duplicate.methods.push(method(83, "<init>", RANDOM_CTOR, 1));
+        assert!(roots.capture_random_provider(&duplicate).is_err());
+        Ok(())
     }
 
     #[test]
