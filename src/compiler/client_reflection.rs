@@ -873,8 +873,40 @@ pub(super) fn verify(
     let mut last = None;
     let mut count = 0;
     let mut expected = BTreeSet::new();
+    let mut certificates = lookup.certificate_constructors.clone();
     let mut random = lookup.random_constructors.clone();
     client_calls::rows(z, "constructors.jsonl", |e: Entry| {
+        if lookup.certificate_constructors.contains(&e.method) {
+            ensure!(
+                certificates.remove(&e.method) && e.callable,
+                "Missing callable certificate constructor {}",
+                e.method
+            );
+            let owner = lookup
+                .builtin_names
+                .get(&e.class_id)
+                .context("Missing certificate owner")?;
+            if owner.1 == super::client_signers::PRINCIPAL.replace('/', ".") {
+                ensure!(
+                    owner.0 == 0
+                        && e.modifiers == 0
+                        && e.descriptor == super::client_signers::PRINCIPAL_CTOR
+                        && matches!(e.parameters.as_slice(), [id]
+                            if matches!(lookup.builtin_names.get(id),
+                                Some((0, name, _)) if name == "sun.security.x509.X500Name")),
+                    "Invalid X500Principal constructor entry"
+                );
+            } else {
+                ensure!(
+                    owner.0 == 0
+                        && owner.1.starts_with("sun.security.x509.")
+                        && owner.1.ends_with("Extension")
+                        && e.modifiers & 0x50f == 1
+                        && e.descriptor == super::client_signers::EXTENSION_CTOR,
+                    "Invalid certificate extension constructor entry"
+                );
+            }
+        }
         if let Some(&owner) = lookup.random_constructors.get(&e.method) {
             ensure!(
                 random.remove(&e.method) == Some(e.class_id)
@@ -925,6 +957,10 @@ pub(super) fn verify(
         Ok(())
     })?;
     let mut last = None;
+    ensure!(
+        certificates.is_empty(),
+        "Missing certificate constructor entry"
+    );
     ensure!(random.is_empty(), "Missing SecureRandom constructor entry");
     let mut remaining = lookup.mxbean_getters.clone();
     let mut targets = 0;

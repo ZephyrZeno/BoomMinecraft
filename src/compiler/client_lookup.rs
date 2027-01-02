@@ -90,7 +90,8 @@ pub(super) struct Roots {
     pub species: Ids,
     pub mxbean_getters: BTreeMap<usize, client_invoke::Target>,
     pub value_conversions: Ids,
-    pub certificate_extensions: Ids,
+    #[serde(alias = "certificate_extensions")]
+    pub certificate_constructors: Ids,
     pub random_constructors: BTreeMap<usize, usize>,
     pub variable_methods: Ids,
     #[serde(
@@ -120,7 +121,7 @@ impl Default for Roots {
             species: Ids::new(),
             mxbean_getters: BTreeMap::new(),
             value_conversions: Ids::new(),
-            certificate_extensions: Ids::new(),
+            certificate_constructors: Ids::new(),
             random_constructors: BTreeMap::new(),
             variable_methods: Ids::new(),
             callbacks: [0; client_process::CALLBACKS.len()],
@@ -390,8 +391,8 @@ impl Roots {
                 result.capture_random_provider(&h)?;
                 client_process::capture(&h, &mut callbacks)?;
                 for m in &h.methods {
-                    if super::client_signers::extension(&h, m) {
-                        result.certificate_extensions.insert(m.id);
+                    if super::client_signers::certificate_constructor(&h, m) {
+                        result.certificate_constructors.insert(m.id);
                     }
                 }
                 variables.capture(&h);
@@ -662,7 +663,7 @@ impl Roots {
         }
         if needed.is_empty() {
             needed.extend(
-                self.certificate_extensions
+                self.certificate_constructors
                     .iter()
                     .copied()
                     .filter(|id| seen.insert(*id)),
@@ -868,10 +869,10 @@ impl Roots {
                 "Missing registered Log4j lookup constructor {id}"
             );
         }
-        for id in &self.certificate_extensions {
+        for id in &self.certificate_constructors {
             ensure!(
                 link.defines(&format!("boom_m{id}")) && link.defines(&format!("boom_m{id}_body")),
-                "Missing signed-client certificate extension constructor {id}"
+                "Missing certificate constructor {id}"
             );
         }
         for &id in self.mxbean_getters.keys() {

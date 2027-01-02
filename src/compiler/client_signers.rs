@@ -166,18 +166,35 @@ pub(super) const PATH: &str = "sun/security/provider/certpath/X509CertPath";
 pub(super) const SIGNER: &str = "java/security/CodeSigner";
 pub(super) const CALLBACKS: std::ops::Range<usize> = 45..49;
 
-// CertificateExtensions.parseExtension uses this reflective constructor ABI.
-pub(super) fn extension(h: &Header, m: &MethodHeader) -> bool {
-    h.origin.source_id == "jdk:java.base"
-        && h.origin.loader == "bootstrap"
-        && h.origin.generated.is_none()
-        && h.access & 0x601 == 1
-        && h.name.starts_with("sun/security/x509/")
+// CertificateExtensions.parseExtension uses the public (Boolean, Object)
+// constructor. X500Name.asX500Principal uses getDeclaredConstructor for
+// the package-private (X500Name) overload. Keep the JDK's own access checks.
+pub(super) const EXTENSION_CTOR: &str = "(Ljava/lang/Boolean;Ljava/lang/Object;)V";
+pub(super) const PRINCIPAL: &str = "javax/security/auth/x500/X500Principal";
+pub(super) const PRINCIPAL_CTOR: &str = "(Lsun/security/x509/X500Name;)V";
+
+pub(super) fn certificate_constructor(h: &Header, m: &MethodHeader) -> bool {
+    if h.origin.source_id != "jdk:java.base"
+        || h.origin.loader != "bootstrap"
+        || h.origin.generated.is_some()
+        || h.access & 0x601 != 1
+        || h.diagnostic.is_some()
+        || m.name != "<init>"
+        || m.code_sha256.is_none()
+    {
+        return false;
+    }
+    if h.name == PRINCIPAL {
+        return h.origin.binary_name == PRINCIPAL.replace('/', ".")
+            && h.superclass == "java/lang/Object"
+            && h.access == 0x31
+            && m.descriptor == PRINCIPAL_CTOR
+            && m.access == 0;
+    }
+    h.name.starts_with("sun/security/x509/")
         && h.name.ends_with("Extension")
-        && m.name == "<init>"
-        && m.descriptor == "(Ljava/lang/Boolean;Ljava/lang/Object;)V"
+        && m.descriptor == EXTENSION_CTOR
         && m.access & 0x50f == 1
-        && m.code_sha256.is_some()
 }
 
 pub(super) fn kernel(session: &ReplaySession<'_>, ids: &[usize]) -> Result<String> {
@@ -277,6 +294,36 @@ mod tests {
     }
 
     #[test]
+    fn only_the_original_x500_name_overload_is_a_principal_root() -> Result<()> {
+        let mut h = header()?;
+        h.origin.loader = "bootstrap".into();
+        h.origin.source_id = "jdk:java.base".into();
+        h.name = PRINCIPAL.into();
+        h.origin.binary_name = PRINCIPAL.replace('/', ".");
+        h.access = 0x31;
+        let mut m = MethodHeader {
+            id: 29,
+            access: 0,
+            name: "<init>".into(),
+            descriptor: PRINCIPAL_CTOR.into(),
+            code_sha256: Some("cd".repeat(32)),
+        };
+        assert!(certificate_constructor(&h, &m));
+        m.descriptor = "(Ljava/lang/String;)V".into();
+        assert!(!certificate_constructor(&h, &m));
+        m.descriptor = PRINCIPAL_CTOR.into();
+        m.access = 1;
+        assert!(!certificate_constructor(&h, &m));
+        m.access = 0;
+        h.origin.loader = "vanilla-application".into();
+        assert!(!certificate_constructor(&h, &m));
+        h.origin.loader = "bootstrap".into();
+        h.origin.binary_name = "other.Name".into();
+        assert!(!certificate_constructor(&h, &m));
+        Ok(())
+    }
+
+    #[test]
     fn only_public_jdk_extension_constructors_match() -> Result<()> {
         let mut h = header()?;
         h.origin.loader = "bootstrap".into();
@@ -289,15 +336,15 @@ mod tests {
             descriptor: "(Ljava/lang/Boolean;Ljava/lang/Object;)V".into(),
             code_sha256: Some("ab".repeat(32)),
         };
-        assert!(extension(&h, &m));
+        assert!(certificate_constructor(&h, &m));
         m.access = 2;
-        assert!(!extension(&h, &m));
+        assert!(!certificate_constructor(&h, &m));
         m.access = 1;
         h.origin.source_id = GAME.into();
-        assert!(!extension(&h, &m));
+        assert!(!certificate_constructor(&h, &m));
         h.origin.source_id = "jdk:java.base".into();
         m.code_sha256 = None;
-        assert!(!extension(&h, &m));
+        assert!(!certificate_constructor(&h, &m));
         Ok(())
     }
 }
