@@ -584,7 +584,7 @@ const CONTEXT_FIELDS: [Field; 5] = [
 ];
 impl Field {
     pub(super) fn member(self, c: &Catalog) -> Result<(usize, usize)> {
-        let id = java(c, self.owner)?;
+        let id = super::client_jna::class(c, self.owner)?;
         let mut matches = c.nodes[id]
             .fields
             .iter()
@@ -606,7 +606,10 @@ impl Field {
         Ok(session.universe().field_ids[owner] + index)
     }
     pub(super) fn offset(self, session: &ReplaySession<'_>) -> Result<usize> {
-        self.receiver_offset(session, java(session.catalog(), self.owner)?)
+        self.receiver_offset(
+            session,
+            super::client_jna::class(session.catalog(), self.owner)?,
+        )
     }
     pub(super) fn receiver_offset(
         self,

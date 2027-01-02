@@ -7,8 +7,8 @@ use super::{
     batch_classes::{self, Module},
     batch_compile::{Symbols, write_unit},
     batch_frames, client_bootstrap, client_files as files, client_graph,
-    client_heap_management as beans, client_jimage as image, client_loader as loader,
-    client_management as management, client_memory as memory,
+    client_heap_management as beans, client_jimage as image, client_jna as jna,
+    client_loader as loader, client_management as management, client_memory as memory,
     client_metadata::{AssemblyPass, Group},
     client_modules as modules, client_nio as nio, client_os_management as os,
     client_output as output, client_perf as perf,
@@ -279,6 +279,7 @@ pub(super) fn specs() -> impl Iterator<Item = (&'static str, &'static str, &'sta
         .chain(management::SPECS)
         .chain(os::SPECS)
         .chain(beans::SPECS)
+        .chain(jna::SPECS)
 }
 
 pub(super) fn maps(s: &ReplaySession<'_>) -> Result<[usize; 6]> {
@@ -297,6 +298,7 @@ pub(super) fn declarations(c: &Catalog) -> Result<Vec<Method>> {
         .map(|spec| {
             let flags = match spec.0 {
                 WINDOWS => 0x30,
+                jna::OWNER => 0x31,
                 files::RAF
                 | files::INPUT
                 | output::OWNER
@@ -424,6 +426,8 @@ pub(super) fn build(
         .context("Missing module buffer native")?;
     writeln!(body, "CLIENT_JIMAGE_MAP_ID EQU {}", map.method)?;
     body.push_str(&image::emit(session, java_runtime, callbacks)?);
+    let jna_owner = jna::class(session.catalog(), jna::OWNER)?;
+    body.push_str(&super::client_jna_tables::emit(session, callbacks[17])?);
     body.push_str(&memory::emit()?);
     body.push_str(&nio::emit(session, unsafe_fields, callbacks[27])?);
     body.push_str(&files::emit(session, unsafe_fields, callbacks)?);
@@ -461,6 +465,7 @@ pub(super) fn build(
     let mut records = Vec::new();
     for m in methods {
         let (pool, service) = match m.name.as_str() {
+            _ if m.class_id == jna_owner => jna::service(&m.name, &m.descriptor, m.operation)?,
             "initIDs" if m.class_id == inflater => zip::IDS,
             _ if m.class_id == inflater => zip::SERVICE,
             _ if m.class_id == crc || m.class_id == adler => zip::CHECKSUM,
@@ -497,7 +502,8 @@ pub(super) fn build(
             "fillInStackTrace" => paths::TRACE,
             "VMSupportsCS8" => LONG_CAS,
             "getNativeMap" => image::MAP,
-            "findBuiltinLib" | "load" | "unload" => image::LIBRARY,
+            "findBuiltinLib" => image::LIBRARY,
+            "load" | "unload" => (image::LIBRARY.0, jna::ROUTER),
             "mapLibraryName" => image::NAME,
             "allocateMemory0" | "reallocateMemory0" | "freeMemory0" | "setMemory0"
             | "copyMemory0" | "copySwapMemory0" => memory::NATIVE,
@@ -572,6 +578,7 @@ pub(super) fn verify(
     }
     modules::verify(link, defs, refs, owners, headers, ids)?;
     image::verify(defs, refs, owners, ids)?;
+    jna::verify(link, defs, refs, headers)?;
     management::verify(defs, refs, &headers[management::OWNER])?;
     os::verify(defs, refs, &headers[os::OWNER])?;
     beans::verify(link, defs, refs, headers, &ids[beans::CALLBACKS])?;

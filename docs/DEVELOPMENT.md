@@ -1022,6 +1022,16 @@ JDK 的 `X500Name.asX500Principal` 通过反射调用包级构造方法 `X500Pri
 
 打包版复用 1,689 个依赖包，未解析符号从 2,178 个减至 2,174 个。610 项单元测试、26 项 Windows x64 集成测试和五项隔离初始化检查通过。无账号启动实际执行到 `Main.main` 的必填参数检查，因缺少 `accessToken` 停止，尚未进入主菜单。
 
+### 客户端 JNA 模块登记与类型大小查询
+
+[BoomAOT](../src/compiler/client_jna.rs)核对客户端类路径中的 JNA 5.14.0 JAR、Windows x64 资源和 15 个应用类的原始字节。它按声明解析 JDK 与 JNA 的回调，保留抽象方法的编号，只为具体方法生成代码。和上次映像相比，新增的直接依赖有 5 个缓冲区方法、8 个 JNA 回调和 1 个类初始化方法。沿调用关系展开后共新增 22 个 Java 方法体，复用了原有的 1,689 个依赖包。
+
+[客户端绑定表](../src/compiler/client_jna_tables.rs)使用当前映像的类编号、静态字段、对象布局和方法地址，接入[模块登记](../native/providers/jna_dispatch.asm.inc)、[版本与类型大小查询](../native/providers/jna_abi.asm.inc)和 [ID 初始化](../native/providers/jna_init_ids.asm.inc)。原生帧校验仅对已登记的三个 JNA 声明接受应用类加载器。运行时以只读句柄校验临时文件，执行汇编实现，未执行提取出的 DLL。
+
+隔离执行 `Main` 偏移 620 的调用，三次均通过 `NativeLibraries.load` 和版本检查。原版代码将六次 `sizeof` 的结果写入静态字段，依次为 8、4、2、8、1、8。随后 `Native.initIDs` 进入 `CallbackReference.<clinit>`，在偏移 94 调用 `Class.forName` 时返回状态 20。原始字节码在偏移 92 加载字符串 `com.sun.jna.win32.DLLCallback`。该接口已有名称和类型，类初始化表对应位置仍为空。此时 ID 初始化尚未完成，13 个 FFI 指针字段均为空。
+
+616 项单元测试、26 项 Windows x64 集成测试通过。另有 17 项来源检查和 66 项使用测试回调的共享汇编测试通过。打包版无账号启动通过五项隔离初始化检查，未解析符号从 2,174 个减至 2,171 个。实际 `Main.main` 仍因缺少 `accessToken` 停止，尚未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

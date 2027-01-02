@@ -136,9 +136,20 @@ struct Spec {
     operation: Option<u32>,
 }
 
+// Only the pinned JNA owners are application classes. JDK providers still
+// require the bootstrap loader even for a same-named application class.
+pub(super) fn service_loader(owner: &str) -> &'static str {
+    if super::client_jna::application(owner) {
+        super::client_jna::LOADER
+    } else {
+        "bootstrap"
+    }
+}
+
 // Keep each management provider pinned to its own JDK module.
 pub(super) fn service_source(owner: &str) -> &'static str {
     match owner {
+        name if super::client_jna::application(name) => super::client_jna::SOURCE,
         super::client_management::OWNER | super::client_heap_management::OWNER => {
             super::client_management::SOURCE
         }
@@ -156,10 +167,10 @@ pub(super) fn native_declaration(
     (owner, name, descriptor, access, operation): (&str, &str, &str, u16, u32),
 ) -> Result<super::batch_class_bootstrap::Method> {
     use super::batch_class_bootstrap::Method;
-    let class_id = c.lookup("bootstrap", owner)?;
+    let class_id = c.lookup(service_loader(owner), owner)?;
     let node = &c.nodes[class_id];
     ensure!(
-        node.origin.loader == "bootstrap"
+        node.origin.loader == service_loader(owner)
             && node.origin.generated.is_none()
             && node.origin.source_id == service_source(owner),
         "Wrong provider source for {owner}"
@@ -319,10 +330,11 @@ impl Services {
             .chain(client_phase2::SUPPORT)
             .chain(super::client_heap_management::SUPPORT)
             .chain(super::client_nio::support())
+            .chain(super::client_jna::owners())
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER, super::client_fields::OWNER])
         {
-            wanted.insert(session.catalog().lookup("bootstrap", name)?);
+            wanted.insert(session.catalog().lookup(service_loader(name), name)?);
         }
         Ok(())
     }
@@ -349,7 +361,7 @@ impl Services {
         let mut owners = BTreeMap::new();
         session.visit_classes(&selected, &ClassArchives::default(), |c, _| {
             ensure!(
-                c.origin.loader == "bootstrap"
+                c.origin.loader == service_loader(&c.name)
                     && c.origin.source_id == service_source(&c.name)
                     && c.origin.generated.is_none(),
                 "Invalid VM service owner"
@@ -450,6 +462,7 @@ impl Services {
             .chain(client_phase2::SUPPORT)
             .chain(super::client_heap_management::SUPPORT)
             .chain(super::client_nio::support())
+            .chain(super::client_jna::owners())
             .chain(client_clone::SUPPORT)
             .chain([super::client_methods::OWNER, super::client_fields::OWNER])
             .collect();
@@ -720,7 +733,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 296);
+        assert_eq!(specs.len(), 299);
         for (name, descriptor, operation) in [
             ("list0", "(Ljava/io/File;)[Ljava/lang/String;", 7),
             ("createDirectory0", "(Ljava/io/File;)Z", 8),

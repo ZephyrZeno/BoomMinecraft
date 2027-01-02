@@ -143,6 +143,7 @@ fn unresolved(imports: &BTreeSet<String>, exports: &BTreeSet<String>) -> Result<
             || super::client_process::ZONE_IMPORTS.contains(&name.as_str())
             || super::client_inet::IMPORTS.contains(&name.as_str())
             || super::client_jimage::IMPORTS.contains(&name.as_str())
+            || super::client_jna::IMPORTS.contains(&name.as_str())
             || super::client_files::IMPORTS.contains(&name.as_str())
             || super::client_os_management::IMPORTS.contains(&name.as_str())
             || super::client_perf::IMPORTS.contains(&name.as_str())
@@ -1287,6 +1288,8 @@ mod tests {
             "TryAcquireSRWLockExclusive",
             "GetCurrentThreadId",
             "BCryptGenRandom",
+            "BCryptHash",
+            "GetTempPathW",
             "GetIfTable2",
             "GetIfEntry2",
             "boom_m55_body",
@@ -1306,6 +1309,8 @@ mod tests {
             "__imp_other",
             "__imp_CreateFileA",
             "BCryptGenRandomA",
+            "BCryptHashData",
+            "GetTempPathA",
             "BCryptOpenAlgorithmProvider",
             "GetIfTable",
             "GetIfEntry",

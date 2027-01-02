@@ -626,6 +626,27 @@ pub(super) fn verify(
     Ok((provided, report.services.array_type, classes))
 }
 
+// JNA supplies the first application-defined native frames. Accept only
+// its registered declarations. Every JDK frame keeps its bootstrap identity.
+fn native_frame(m: &batch_frames::FrameMethod, access: u16) -> bool {
+    !m.assembly_emitted
+        && m.code_sha256.is_none()
+        && m.code_length == 0
+        && m.flags & 32 != 0
+        && m.access == access
+        && m.source_id == client_bootstrap::service_source(&m.class_name)
+        && m.loader == client_bootstrap::service_loader(&m.class_name)
+        && (m.loader == "bootstrap"
+            || super::client_jna::SPECS
+                .iter()
+                .any(|&(owner, name, desc, flags, _)| {
+                    owner == m.class_name
+                        && name == m.name
+                        && desc == m.descriptor
+                        && flags == m.access
+                }))
+}
+
 pub(super) fn build(
     session: &ReplaySession<'_>,
     store: &Store,
@@ -830,15 +851,11 @@ pub(super) fn build(
             for m in records {
                 if let Some(&access) = native_frames.get(&m.id) {
                     ensure!(
-                        !m.assembly_emitted
-                            && m.code_sha256.is_none()
-                            && m.code_length == 0
-                            && m.flags & 32 != 0
-                            && m.access == access
-                            && m.source_id
-                                == super::client_bootstrap::service_source(&m.class_name)
-                            && m.loader == "bootstrap",
-                        "Invalid native trace method"
+                        native_frame(&m, access),
+                        "Invalid native trace method {}.{}{}",
+                        m.class_name,
+                        m.name,
+                        m.descriptor
                     );
                 } else {
                     ensure!(
@@ -1262,6 +1279,43 @@ mod tests {
         assert!(!reuse_unit(&a.join("table"), &path, &unit, &record)?);
         assert!(!path.with_extension("obj").exists());
         Ok(())
+    }
+
+    #[test]
+    fn native_frames_preserve_loader_and_declaration_identity() {
+        use super::super::client_jna as jna;
+        let mut m = batch_frames::FrameMethod {
+            id: 42,
+            class_id: 7,
+            class_sha256: "1".repeat(64),
+            loader: jna::LOADER.into(),
+            source_id: jna::SOURCE.into(),
+            class_name: jna::OWNER.into(),
+            name: "sizeof".into(),
+            descriptor: "(I)I".into(),
+            access: 0x10a,
+            code_sha256: None,
+            code_length: 0,
+            annotations: vec![],
+            flags: 32,
+            assembly_emitted: false,
+        };
+        assert!(native_frame(&m, 0x10a));
+        m.loader = "bootstrap".into();
+        assert!(!native_frame(&m, 0x10a));
+        m.loader = jna::LOADER.into();
+        m.descriptor = "()I".into();
+        assert!(!native_frame(&m, 0x10a));
+        m.class_name = "java/lang/System".into();
+        m.name = "currentTimeMillis".into();
+        m.descriptor = "()J".into();
+        m.access = 0x109;
+        m.source_id = "jdk:java.base".into();
+        assert!(!native_frame(&m, 0x109));
+        m.loader = "bootstrap".into();
+        assert!(native_frame(&m, 0x109));
+        m.assembly_emitted = true;
+        assert!(!native_frame(&m, 0x109));
     }
 
     #[test]

@@ -54,6 +54,8 @@ mod client_interfaces;
 mod client_intrinsics;
 mod client_invoke;
 mod client_jimage;
+mod client_jna;
+mod client_jna_tables;
 mod client_lambdas;
 mod client_loader;
 mod client_log4j;

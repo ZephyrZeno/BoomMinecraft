@@ -94,6 +94,7 @@ pub(super) struct Roots {
     pub certificate_constructors: Ids,
     pub random_constructors: BTreeMap<usize, usize>,
     pub variable_methods: Ids,
+    pub jna_methods: Ids,
     #[serde(
         serialize_with = "write_callbacks",
         deserialize_with = "read_callbacks"
@@ -124,6 +125,7 @@ impl Default for Roots {
             certificate_constructors: Ids::new(),
             random_constructors: BTreeMap::new(),
             variable_methods: Ids::new(),
+            jna_methods: Ids::new(),
             callbacks: [0; client_process::CALLBACKS.len()],
         }
     }
@@ -316,6 +318,7 @@ impl Roots {
         mut module_services: client_module_services::Scan,
     ) -> Result<Self> {
         let mut providers = client_services::Scan::read(input)?;
+        let mut jna = super::client_jna::Scan::new(input)?;
         let mut beans = MxBeans::default();
         let mut locale = LocaleBundles::default();
         let mut signed = super::client_signers::Entries::default();
@@ -335,6 +338,7 @@ impl Roots {
                     h.class_id == e.class_id && h.origin.sha256 == e.class_sha256,
                     "Different lookup source"
                 );
+                jna.capture(&h)?;
                 providers.domains.capture(&h)?;
                 if providers.domains.signed_client(h.class_id) {
                     signed.capture(&h)?;
@@ -450,6 +454,7 @@ impl Roots {
         result.module_providers = module_services.finish()?;
         result.locale_bundles = locale.finish()?;
         result.variable_methods = variables.finish();
+        result.jna_methods = jna.finish()?;
         for (id, value) in result.early.iter_mut().zip(early) {
             *id = value.ok_or_else(|| anyhow::anyhow!("Missing early bootstrap class"))?;
         }
@@ -689,6 +694,16 @@ impl Roots {
             needed.extend(
                 self.random_constructors
                     .keys()
+                    .copied()
+                    .filter(|id| seen.insert(*id)),
+            );
+        }
+        // JNA upcalls can add Java dependencies. Exhaust the earlier batches
+        // first so their translated packs remain reusable.
+        if needed.is_empty() {
+            needed.extend(
+                self.jna_methods
+                    .iter()
                     .copied()
                     .filter(|id| seen.insert(*id)),
             );
