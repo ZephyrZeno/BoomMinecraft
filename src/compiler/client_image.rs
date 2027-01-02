@@ -512,7 +512,9 @@ fn link(
         input_path(&mut rsp, path, digest)?;
     }
     input_path(&mut rsp, &runtime.lib, &runtime.lib_digest)?;
-    rsp.push_str("kernel32.lib\nadvapi32.lib\nws2_32.lib\nsynchronization.lib\nbcrypt.lib\n");
+    rsp.push_str(
+        "kernel32.lib\nadvapi32.lib\nws2_32.lib\nsynchronization.lib\nbcrypt.lib\niphlpapi.lib\n",
+    );
     fs::write(
         dir.join("objects.rsp"),
         "\u{feff}"
@@ -1276,6 +1278,8 @@ mod tests {
             "TryAcquireSRWLockExclusive",
             "GetCurrentThreadId",
             "BCryptGenRandom",
+            "GetIfTable2",
+            "GetIfEntry2",
             "boom_m55_body",
             "boom_batch_call_1_5_182",
             "boom_batch_missing_class_4_2_187",
@@ -1294,6 +1298,8 @@ mod tests {
             "__imp_CreateFileA",
             "BCryptGenRandomA",
             "BCryptOpenAlgorithmProvider",
+            "GetIfTable",
+            "GetIfEntry",
             "CreateFileA",
             "CreateDirectoryA",
             "CreateDirectoryExW",

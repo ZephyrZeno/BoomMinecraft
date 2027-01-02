@@ -1,7 +1,7 @@
 //! Bootstrap address metadata and the client-owned Winsock lifetime.
 //! All class, field and method identities come from the current replay session.
 use super::{
-    batch_literals,
+    batch_literals, client_netif as netif,
     client_process::{Field, Spec, java},
     inet_address::{HOLDER, IPV4, IPV6, IPV6_HOLDER, OWNER},
     original_replay::ReplaySession,
@@ -11,10 +11,17 @@ use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeSet, fmt::Write as _};
 
 pub(super) const INTERFACE: &str = "java/net/NetworkInterface";
-const BINDING: &str = "java/net/InterfaceAddress";
+pub(super) const BINDING: &str = "java/net/InterfaceAddress";
 pub(super) const IMPL4: &str = "java/net/Inet4AddressImpl";
 pub(super) const IMPL6: &str = "java/net/Inet6AddressImpl";
-pub(super) const IMPORTS: [&str; 9] = [
+pub(super) const IMPORTS: [&str; 16] = [
+    "GetIfTable2",
+    "GetUnicastIpAddressTable",
+    "GetAnycastIpAddressTable",
+    "FreeMibTable",
+    "ConvertInterfaceLuidToNameW",
+    "ConvertLengthToIpv4Mask",
+    "GetIfEntry2",
     "WSAStartup",
     "WSACleanup",
     "WSAGetLastError",
@@ -25,7 +32,32 @@ pub(super) const IMPORTS: [&str; 9] = [
     "freeaddrinfo",
     "FormatMessageW",
 ];
-pub(super) const SPECS: [Spec; 10] = [
+pub(super) const SPECS: [Spec; 17] = [
+    (
+        INTERFACE,
+        "getAll",
+        "()[Ljava/net/NetworkInterface;",
+        0x10a,
+        0,
+    ),
+    (INTERFACE, "isUp0", "(Ljava/lang/String;I)Z", 0x10a, 0),
+    (INTERFACE, "isP2P0", "(Ljava/lang/String;I)Z", 0x10a, 1),
+    (INTERFACE, "isLoopback0", "(Ljava/lang/String;I)Z", 0x10a, 2),
+    (
+        INTERFACE,
+        "getMacAddr0",
+        "([BLjava/lang/String;I)[B",
+        0x10a,
+        3,
+    ),
+    (INTERFACE, "getMTU0", "(Ljava/lang/String;I)I", 0x10a, 4),
+    (
+        INTERFACE,
+        "supportsMulticast0",
+        "(Ljava/lang/String;I)Z",
+        0x10a,
+        5,
+    ),
     (INTERFACE, "init", "()V", 0x10a, 0),
     (OWNER, "init", "()V", 0x10a, 0),
     (IPV4, "init", "()V", 0x10a, 0),
@@ -53,6 +85,11 @@ pub(super) const CALLBACKS: std::ops::Range<usize> = 53..57;
 
 pub(super) fn binding(owner: &str, name: &str) -> Result<(&'static str, &'static str)> {
     Ok(match (owner, name) {
+        (INTERFACE, "getAll") => (netif::OBJECTS, netif::ALL),
+        (
+            INTERFACE,
+            "isUp0" | "isP2P0" | "isLoopback0" | "getMacAddr0" | "getMTU0" | "supportsMulticast0",
+        ) => (netif::PROPERTIES, netif::PROPERTY),
         (INTERFACE, "init") => ("boom_network_init_pool", "boom_network_interface_init"),
         (OWNER, "init") => ("boom_client_inet_pool", "boom_client_inet_init"),
         (IPV4, "init") => ("boom_inet4_cache", "boom_inet_address_init"),
@@ -289,7 +326,18 @@ fn interface_metadata(out: &mut String, s: &ReplaySession<'_>) -> Result<()> {
         )?;
     }
     writeln!(out, "ni_fields LABEL BYTE")?;
-    for (owner, name, desc) in INTERFACE_FIELDS {
+    let offsets = [
+        "NET_NAME",
+        "NET_DISPLAY",
+        "NET_INDEX",
+        "NET_ADDRESSES",
+        "NET_BINDINGS",
+        "NET_CHILDREN",
+        "BIND_ADDRESS",
+        "BIND_BROADCAST",
+        "BIND_MASK",
+    ];
+    for ((owner, name, desc), key) in INTERFACE_FIELDS.into_iter().zip(offsets) {
         let f = Field {
             owner,
             name,
@@ -300,6 +348,7 @@ fn interface_metadata(out: &mut String, s: &ReplaySession<'_>) -> Result<()> {
         let i = usize::from(owner == BINDING);
         ensure!(id == ids[i], "Unexpected network field owner");
         let offset = f.offset(s)?;
+        writeln!(out, "NIJ_{key} EQU {offset}")?;
         let width = super::hierarchy::storage_bytes(desc)?;
         let reference = u32::from(desc.starts_with(['L', '[']));
         writeln!(
@@ -507,11 +556,12 @@ mod tests {
     fn only_source_declared_network_bindings_are_accepted() -> Result<()> {
         assert!(binding(IPV6, "getLocalHostName").is_err());
         assert!(binding(OWNER, "getByName").is_err());
-        assert!(binding(INTERFACE, "getAll").is_err());
+        assert!(binding(INTERFACE, "getByName0").is_err());
         assert!(binding(BINDING, "init").is_err());
         let mut text = String::new();
         kernels(&mut text)?;
         super::super::client_resolver::kernels(&mut text)?;
+        netif::kernels(&mut text)?;
         let (module, _, _) = super::super::batch_compile::Symbols::new()?.module(&text);
         for api in IMPORTS {
             assert_eq!(module.matches(&format!("EXTERN {api}:PROC")).count(), 1);
@@ -531,6 +581,7 @@ mod tests {
         let mut text = String::new();
         kernels(&mut text)?;
         super::super::client_resolver::kernels(&mut text)?;
+        netif::kernels(&mut text)?;
         let (module, _, _) = super::super::batch_compile::Symbols::new()?.module(&text);
         for proc in [
             "boom_network_interface_init",

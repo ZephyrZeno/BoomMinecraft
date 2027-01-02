@@ -10,8 +10,8 @@ use super::{
     batch_literals, batch_metadata, client_calls, client_domains, client_graph,
     client_inet as inet,
     client_metadata::{AssemblyPass, Group},
-    client_resolver as resolver, client_stack_elements as elements, client_stack_walk as walk,
-    inet_address,
+    client_netif as netif, client_resolver as resolver, client_stack_elements as elements,
+    client_stack_walk as walk, inet_address,
     original_replay::ReplaySession,
     symbolic::JavaType,
 };
@@ -202,7 +202,8 @@ pub(super) fn trace_methods(c: &Catalog) -> Result<Vec<Method>> {
 // Slot 62 and the existing Class.getName at 44 serve StackTraceElement.
 // Slot 63 constructs a bounds exception for a FileOutputStream slice.
 // Slots 64 and 65 create the VM's heap pool and collector through the JDK.
-pub(super) const CALLBACKS: [(&str, &str, &str, u16); 66] = [
+// Slots 66..69 create the interface, its address binding and a SocketException.
+pub(super) const CALLBACKS: [(&str, &str, &str, u16); 69] = [
     (THREAD_GROUP, "<init>", "()V", 2),
     (
         THREAD_GROUP,
@@ -449,6 +450,9 @@ pub(super) const CALLBACKS: [(&str, &str, &str, u16); 66] = [
     ),
     super::client_heap_management::FACTORIES[0],
     super::client_heap_management::FACTORIES[1],
+    (inet::INTERFACE, "<init>", "()V", 0),
+    (inet::BINDING, "<init>", "()V", 0),
+    (netif::SOCKET_ERROR, "<init>", "(Ljava/lang/String;)V", 1),
 ];
 
 fn callback_source(owner: &str) -> &'static str {
@@ -1083,6 +1087,7 @@ pub(super) fn build(
     )?);
     inet::append(&mut body, s, strings, &ids[inet::CALLBACKS])?;
     resolver::append(&mut body, s, types, strings, ids)?;
+    netif::append(&mut body, s, types, ids)?;
     let source_rows = sources.emit(&mut body, s, types, frames, ids)?;
     let mut records = Vec::new();
     for (owner, name, descriptor, access, op) in specs() {
@@ -1228,6 +1233,7 @@ pub(super) fn verify(
     walk::verify(defs, refs)?;
     inet::verify(defs, refs)?;
     resolver::verify(defs, refs)?;
+    netif::verify(defs, refs)?;
     elements::verify(defs, refs)?;
     ensure!(
         refs.contains(SEED_IMPORT)
@@ -1267,6 +1273,7 @@ pub(super) fn verify(
         .chain(&ids[INIT_CALLBACKS])
         .chain(&ids[inet::CALLBACKS])
         .chain(&ids[resolver::CALLBACKS])
+        .chain(&ids[netif::CALLBACKS])
         .chain(resolver::EXCEPTIONS.map(|i| &ids[i]))
         .chain(elements::NAMES.map(|i| &ids[i]))
         .map(|id| format!("boom_m{id}"))

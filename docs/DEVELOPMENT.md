@@ -954,6 +954,14 @@ JDK 自带的 `BoundMethodHandle$Species_L` 等类和运行中生成的 `Species
 
 [Windows 测试](../tests/client_inet.rs)检查了字段位置错误、末段初始化失败、待处理异常、重试及重复初始化。独立对照按原始类文件重新计算字段偏移，并核对了打包版的汇编数据表。四次隔离版本查询均执行一次 `NetworkInterface.init()`、完成三次地址准备，然后在 `getNetworkInterfaces()` 调用 `getAll()` 时停止。未解析符号从 2,187 减至 2,186。600 项单元测试、22 项 Windows x64 集成测试及五项隔离类初始化检查通过。无账号主入口仍停在必填参数检查。
 
+### Windows 网卡枚举和属性查询
+
+[网卡适配](../src/compiler/client_netif.rs)将 `NetworkInterface.getAll` 和六个属性查询接到汇编运行时。自动翻译补入了 `NetworkInterface` 和 `InterfaceAddress` 的原版无参构造方法。客户端共用五个 Java 构造方法和三种引用数组的类型信息。所有设备数据均在运行时读取，编译输入只包含类、布局和接口信息。[SDK 检查](../tests/client_network_tables.rs)用两个仅供测试的 C 程序核对了 36 项 Windows x64 常量。
+
+四次隔离版本查询各完成一次网卡枚举，返回了有内容的 `NetworkInterface[]`，各释放三张系统表。该路径实际调用了回环地址判断和硬件地址查询。另三次独立测试检查了返回数组、地址列表、地址绑定及子接口数组的类型，并逐次调用六个属性查询。记录只保留命中标记、次数和返回状态。
+
+本次复用了 1,668 个依赖包中的 1,667 个，新增两个汇编方法体。七项原生适配中，四个符号原来就在未解析清单中，清单从 2,186 项减至 2,182 项。下一处停在 `Files.newDirectoryStream` 使用的 `WindowsNativeDispatcher.FindFirstFile0`。601 项单元测试、23 项 Windows x64 集成测试和五项隔离初始化检查通过。正式无账号入口仍因缺少 `accessToken` 停止，尚未进入主菜单。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。
