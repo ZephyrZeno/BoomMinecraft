@@ -5,7 +5,7 @@ use super::{
     batch_literals, batch_metadata,
     client_inet::{self as inet, BASE_FIELDS, IPV6_FIELDS},
     client_process::{CALLBACKS as JAVA, java},
-    inet_address::{HOLDER, IPV4, IPV6, IPV6_HOLDER, OWNER},
+    inet_address::{HOLDER, IPV4, IPV6, IPV6_HOLDER},
     original_replay::ReplaySession,
     symbolic::{Constant, JavaType},
 };
@@ -80,17 +80,6 @@ fn policy(out: &mut String, s: &ReplaySession<'_>) -> Result<()> {
 // The hostname service and resolver live in the same object. Reuse the
 // checked heap, Java callback and JNU helpers instead of duplicating them.
 pub(super) fn kernels(out: &mut String) -> Result<()> {
-    let source = include_str!("../../native/providers/network_interface_init.asm.inc");
-    let (_, init) = source
-        .split_once("boom_network_inet_prepare PROC FRAME")
-        .context("Missing address preparation")?;
-    let (body, _) = init
-        .split_once("boom_network_inet_prepare ENDP")
-        .context("Changed address preparation")?;
-    writeln!(
-        out,
-        ".code\nboom_network_inet_prepare PROC FRAME{body}boom_network_inet_prepare ENDP"
-    )?;
     for source in [
         include_str!("../../native/providers/inet_resolver_query.asm.inc"),
         include_str!("../../native/providers/inet_resolver_managed.asm.inc"),
@@ -146,19 +135,7 @@ pub(super) fn append(
         writeln!(out, "DNSM_{key} EQU {off}")?;
         offsets.push(off.to_string());
     }
-    writeln!(out, ".const\nALIGN 8\nresolver_stages LABEL BYTE")?;
-    for (owner, other, family, cache) in [
-        (OWNER, HOLDER, 0, "boom_inet_cache"),
-        (IPV4, IPV4, 4, "boom_inet4_cache"),
-        (IPV6, IPV6_HOLDER, 6, "boom_inet6_cache"),
-    ] {
-        let a = java(c, owner)?;
-        let b = java(c, other)?;
-        writeln!(
-            out,
-            " QWORD OFFSET boom_class{a},OFFSET boom_class{b},OFFSET {cache}\n DWORD {family},0"
-        )?;
-    }
+    writeln!(out, ".const\nALIGN 8")?;
     let shape = &strings.source_layout;
     let string = shape.class_id;
     let [_, ctor, charset, encoding] = ids[inet::CALLBACKS] else {
@@ -201,7 +178,7 @@ PUBLIC {POOL}
     }
     writeln!(
         out,
-        " DWORD {},0\n QWORD OFFSET resolver_stages,OFFSET {RESOURCES},OFFSET boom_network_inet_prepare,0,0",
+        " DWORD {},0\n QWORD OFFSET boom_network_init_stages,OFFSET {RESOURCES},OFFSET boom_network_inet_prepare,0,0",
         offsets.join(",")
     )?;
     kernels(out)

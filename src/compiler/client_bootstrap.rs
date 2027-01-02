@@ -712,7 +712,7 @@ mod tests {
             .map(|s| (s.owner, &s.name, &s.descriptor))
             .collect();
         assert_eq!(keys.len(), specs.len());
-        assert_eq!(specs.len(), 280);
+        assert_eq!(specs.len(), 281);
         use super::super::client_heap_management as beans;
         assert_eq!(
             client_process::CALLBACKS[beans::CALLBACKS],

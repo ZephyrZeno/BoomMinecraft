@@ -6,9 +6,12 @@ use super::{
     inet_address::{HOLDER, IPV4, IPV6, IPV6_HOLDER, OWNER},
     original_replay::ReplaySession,
 };
+use crate::bytecode::ClassArchives;
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeSet, fmt::Write as _};
 
+pub(super) const INTERFACE: &str = "java/net/NetworkInterface";
+const BINDING: &str = "java/net/InterfaceAddress";
 pub(super) const IMPL4: &str = "java/net/Inet4AddressImpl";
 pub(super) const IMPL6: &str = "java/net/Inet6AddressImpl";
 pub(super) const IMPORTS: [&str; 9] = [
@@ -22,7 +25,8 @@ pub(super) const IMPORTS: [&str; 9] = [
     "freeaddrinfo",
     "FormatMessageW",
 ];
-pub(super) const SPECS: [Spec; 9] = [
+pub(super) const SPECS: [Spec; 10] = [
+    (INTERFACE, "init", "()V", 0x10a, 0),
     (OWNER, "init", "()V", 0x10a, 0),
     (IPV4, "init", "()V", 0x10a, 0),
     (IPV6, "init", "()V", 0x10a, 0),
@@ -49,6 +53,7 @@ pub(super) const CALLBACKS: std::ops::Range<usize> = 53..57;
 
 pub(super) fn binding(owner: &str, name: &str) -> Result<(&'static str, &'static str)> {
     Ok(match (owner, name) {
+        (INTERFACE, "init") => ("boom_network_init_pool", "boom_network_interface_init"),
         (OWNER, "init") => ("boom_client_inet_pool", "boom_client_inet_init"),
         (IPV4, "init") => ("boom_inet4_cache", "boom_inet_address_init"),
         (IPV6, "init") => ("boom_inet6_cache", "boom_inet_address_init"),
@@ -219,6 +224,123 @@ fn cache(out: &mut String, s: &ReplaySession<'_>, owner: &str) -> Result<()> {
     Ok(())
 }
 
+// NetworkInterface.init caches two constructor IDs and nine field locations.
+// Resolve both classes through the same bootstrap catalog as InetAddress.
+// Nothing here enumerates devices or invokes either Java constructor.
+const INTERFACE_FIELDS: [(&str, &str, &str); 9] = [
+    (INTERFACE, "name", "Ljava/lang/String;"),
+    (INTERFACE, "displayName", "Ljava/lang/String;"),
+    (INTERFACE, "index", "I"),
+    (INTERFACE, "addrs", "[Ljava/net/InetAddress;"),
+    (INTERFACE, "bindings", "[Ljava/net/InterfaceAddress;"),
+    (INTERFACE, "childs", "[Ljava/net/NetworkInterface;"),
+    (BINDING, "address", "Ljava/net/InetAddress;"),
+    (BINDING, "broadcast", "Ljava/net/Inet4Address;"),
+    (BINDING, "maskLength", "S"),
+];
+
+fn interface_metadata(out: &mut String, s: &ReplaySession<'_>) -> Result<()> {
+    let c = s.catalog();
+    let object = java(c, "java/lang/Object")?;
+    let ids = [java(c, INTERFACE)?, java(c, BINDING)?];
+    let mut constructors = [None; 2];
+    s.visit_classes(
+        &ids.into_iter().collect(),
+        &ClassArchives::default(),
+        |class, source| {
+            let cid = class.class_id;
+            let i = ids
+                .iter()
+                .position(|&id| id == cid)
+                .context("Unknown interface class")?;
+            let node = &c.nodes[cid];
+            let mut candidates = class
+                .methods
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.name == "<init>" && m.descriptor == "()V");
+            let (slot, ctor) = candidates.next().context("Missing interface constructor")?;
+            ensure!(
+                class.name == [INTERFACE, BINDING][i]
+                    && node.access == [0x31, 0x21][i]
+                    && node.superclass == Some(object)
+                    && node.origin.java_class_major == 65
+                    && node.origin.sha256 == class.origin.sha256
+                    && candidates.next().is_none()
+                    && slot < 65535
+                    && ctor.access == 0
+                    && ctor.id > 0
+                    && node.method_ids.get(slot) == Some(&ctor.id)
+                    && ctor.code_sha256.is_some()
+                    && source.methods.get(slot).is_some_and(|m| m.code.is_some())
+                    && constructors[i].replace((slot, ctor.id)).is_none(),
+                "Invalid network interface constructor for {}",
+                class.name
+            );
+            Ok(())
+        },
+    )?;
+
+    writeln!(out, ".const\nALIGN 8\nni_classes LABEL BYTE")?;
+    for id in ids {
+        writeln!(
+            out,
+            " DWORD {id},0\n QWORD OFFSET boom_t{id},OFFSET boom_class{id},OFFSET boom_layout{id}"
+        )?;
+    }
+    writeln!(out, "ni_fields LABEL BYTE")?;
+    for (owner, name, desc) in INTERFACE_FIELDS {
+        let f = Field {
+            owner,
+            name,
+            desc,
+            access: 2,
+        };
+        let (id, slot) = f.member(c)?;
+        let i = usize::from(owner == BINDING);
+        ensure!(id == ids[i], "Unexpected network field owner");
+        let offset = f.offset(s)?;
+        let width = super::hierarchy::storage_bytes(desc)?;
+        let reference = u32::from(desc.starts_with(['L', '[']));
+        writeln!(
+            out,
+            " DWORD {i},{width}\n QWORD {offset}\n DWORD {slot},{reference},{id},0"
+        )?;
+    }
+    writeln!(out, "ni_ctors LABEL BYTE")?;
+    for (i, id) in ids.into_iter().enumerate() {
+        let (slot, uid) = constructors[i].context("Missing network interface constructor ID")?;
+        writeln!(
+            out,
+            " DWORD {i},{slot},{uid},0\n QWORD OFFSET boom_class{id}"
+        )?;
+    }
+    writeln!(
+        out,
+        ".const\nALIGN 8\nPUBLIC boom_network_init_stages\nboom_network_init_stages LABEL BYTE"
+    )?;
+    for (owner, other, family, cache) in [
+        (OWNER, HOLDER, 0, "boom_inet_cache"),
+        (IPV4, IPV4, 4, "boom_inet4_cache"),
+        (IPV6, IPV6_HOLDER, 6, "boom_inet6_cache"),
+    ] {
+        let a = java(c, owner)?;
+        let b = java(c, other)?;
+        writeln!(
+            out,
+            " QWORD OFFSET boom_class{a},OFFSET boom_class{b},OFFSET {cache}\n DWORD {family},0"
+        )?;
+    }
+    writeln!(out, "PUBLIC boom_network_init_pool
+boom_network_init_pool DWORD 0494E494Eh,1,64,9
+ QWORD OFFSET ni_classes,OFFSET ni_fields,OFFSET ni_ctors,OFFSET boom_network_init_stages,OFFSET boom_network_init_ready,0
+.data
+ALIGN 8
+PUBLIC boom_network_init_ready
+boom_network_init_ready DWORD 0")?;
+    Ok(())
+}
+
 fn tables(
     out: &mut String,
     preference: (usize, usize),
@@ -313,6 +435,7 @@ fn kernels(out: &mut String) -> Result<()> {
     }
     // SRW and thread ID imports are shared with the stack walker in this unit.
     for kernel in [
+        include_str!("../../native/providers/network_interface_init.asm.inc"),
         include_str!("../../native/providers/builtin_net_platform.asm.inc"),
         include_str!("../../native/providers/inet_availability.asm.inc"),
         include_str!("../../native/providers/inet_local_hostname.asm.inc"),
@@ -337,6 +460,7 @@ pub(super) fn append(
     for owner in [OWNER, IPV4, IPV6] {
         cache(out, s, owner)?;
     }
+    interface_metadata(out, s)?;
     tables(
         out,
         PREFERENCE.member(s.catalog())?,
@@ -348,6 +472,9 @@ pub(super) fn append(
 }
 pub(super) fn verify(defs: &BTreeSet<String>, refs: &BTreeSet<String>) -> Result<()> {
     for name in [
+        "boom_network_init_stages",
+        "boom_network_init_ready",
+        "boom_network_inet_prepare",
         "boom_builtin_net_pool",
         "boom_builtin_net_platform_start",
         "boom_builtin_net_platform_close",
@@ -380,6 +507,8 @@ mod tests {
     fn only_source_declared_network_bindings_are_accepted() -> Result<()> {
         assert!(binding(IPV6, "getLocalHostName").is_err());
         assert!(binding(OWNER, "getByName").is_err());
+        assert!(binding(INTERFACE, "getAll").is_err());
+        assert!(binding(BINDING, "init").is_err());
         let mut text = String::new();
         kernels(&mut text)?;
         super::super::client_resolver::kernels(&mut text)?;
@@ -395,6 +524,55 @@ mod tests {
         assert!(
             !module.contains("boom_string_pool") && !module.contains("boom_inet_address_available")
         );
+        Ok(())
+    }
+    #[test]
+    fn network_interface_init_and_resolver_share_one_address_initializer() -> Result<()> {
+        let mut text = String::new();
+        kernels(&mut text)?;
+        super::super::client_resolver::kernels(&mut text)?;
+        let (module, _, _) = super::super::batch_compile::Symbols::new()?.module(&text);
+        for proc in [
+            "boom_network_interface_init",
+            "boom_network_inet_prepare",
+            "boom_inet_address_init",
+        ] {
+            assert_eq!(module.matches(&format!("{proc} PROC FRAME")).count(), 1);
+            assert!(!module.contains(&format!("EXTERN {proc}:")));
+        }
+        let (init, _) = module
+            .split_once("boom_network_interface_init ENDP")
+            .unwrap();
+        assert!(init.contains("call boom_network_inet_prepare\n"));
+        let mut definitions: BTreeSet<String> = module
+            .lines()
+            .filter_map(|l| l.strip_prefix("PUBLIC ").map(str::to_owned))
+            .collect();
+        for data in [
+            "boom_network_init_stages",
+            "boom_network_init_ready",
+            "boom_builtin_net_pool",
+            "boom_inet_cache",
+            "boom_inet4_cache",
+            "boom_inet6_cache",
+        ] {
+            definitions.insert(data.into());
+        }
+        for (owner, name, ..) in SPECS {
+            definitions.insert(binding(owner, name)?.0.into());
+        }
+        let imports = IMPORTS.map(str::to_owned).into();
+        verify(&definitions, &imports)?;
+        for field in [
+            "boom_network_init_stages",
+            "boom_network_init_ready",
+            "boom_network_interface_init",
+            "boom_network_init_pool",
+        ] {
+            let mut missing = definitions.clone();
+            assert!(missing.remove(field));
+            assert!(verify(&missing, &imports).is_err());
+        }
         Ok(())
     }
     #[test]

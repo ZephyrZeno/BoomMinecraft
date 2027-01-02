@@ -948,6 +948,12 @@ JDK 自带的 `BoundMethodHandle$Species_L` 等类和运行中生成的 `Species
 
 打包版复用了全部 1,668 个依赖包，未解析符号从 2,188 减至 2,187。四次隔离版本查询各调用一次该接口并成功返回，随后在 `SeedGenerator.addNetworkAdapterInfo` 触发的 `NetworkInterface.init()` 停止。两次只注册计时器的对照均未调用该接口。临时计数器只记录调用次数和成功次数。599 项单元测试、21 项 Windows x64 集成测试以及五项隔离类初始化检查通过。无账号 `Main.main` 仍因缺少 `accessToken` 停止。
 
+### 网卡类初始化
+
+[地址模块](../src/compiler/client_inet.rs)按锁定 JDK 中的 `NetworkInterface` 和 `InterfaceAddress` 解析九个字段的实际布局及两个构造方法的槽位、方法编号。初始化和地址解析共用三组地址类型和同一份汇编准备过程。只在全部依赖完成后写入就绪标记。此处仅缓存构造方法编号，枚举网卡时才需要执行构造方法。
+
+[Windows 测试](../tests/client_inet.rs)检查了字段位置错误、末段初始化失败、待处理异常、重试及重复初始化。独立对照按原始类文件重新计算字段偏移，并核对了打包版的汇编数据表。四次隔离版本查询均执行一次 `NetworkInterface.init()`、完成三次地址准备，然后在 `getNetworkInterfaces()` 调用 `getAll()` 时停止。未解析符号从 2,187 减至 2,186。600 项单元测试、22 项 Windows x64 集成测试及五项隔离类初始化检查通过。无账号主入口仍停在必填参数检查。
+
 ### 无账号启动诊断
 
 当原版客户端索引和配套的汇编运行时都可用时，`play` 自动链接一个临时诊断程序。链接输入限于这次校验过的目标文件、配套的运行时导入库和 Windows 系统库。启动器自检和 `--dry-run` 不执行此步骤。

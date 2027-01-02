@@ -162,6 +162,7 @@ fn owner_access(owner: &str) -> Result<u16> {
         | ACCESS
         | client_domains::CLASS
         | elements::OWNER
+        | inet::INTERFACE
         | inet_address::IPV4
         | inet_address::IPV6 => Ok(0x31),
         ENVIRONMENT | walk::FACTORY | inet::IMPL4 | inet::IMPL6 => Ok(0x30),
